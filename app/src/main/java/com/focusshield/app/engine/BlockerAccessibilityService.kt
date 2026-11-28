@@ -1,0 +1,194 @@
+package com.focusshield.app.engine
+
+import android.accessibilityservice.AccessibilityService
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import com.focusshield.app.FocusShieldApp
+import com.focusshield.app.core.extensions.ExtensionRegistry
+import com.focusshield.app.core.model.TargetType
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+
+class BlockerAccessibilityService : AccessibilityService() {
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private lateinit var overlayManager: BlockOverlayManager
+    private var lastPackage: String = ""
+    private var lastShortsBackTimestampMs: Long = 0L
+
+    private val browserPackages = setOf(
+        "com.android.chrome",
+        "com.sec.android.app.sbrowser",
+        "org.mozilla.firefox",
+        "com.brave.browser",
+        "com.microsoft.emmx",
+        "com.opera.browser"
+    )
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        overlayManager = BlockOverlayManager(this)
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        val evt = event ?: return
+        val pkg = evt.packageName?.toString() ?: return
+        if (pkg == packageName) return
+
+        val appContainer = (application as FocusShieldApp).container
+        val isWindowSwitch = evt.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            evt.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
+
+        serviceScope.launch {
+            val strictState = appContainer.repository.getStrictLock()
+            val strictActive = strictState.isActive &&
+                (strictState.lockedUntilEpochMs == 0L || System.currentTimeMillis() < strictState.lockedUntilEpochMs)
+
+            // 1. Strict Mode Settings Tamper Guard
+            if (strictActive && strictState.blockSystemSettings && pkg == "com.android.settings") {
+                val root = rootInActiveWindow
+                if (root != null && containsFocusShieldTamperText(root)) {
+                    overlayManager.show(
+                        title = "Strict Mode Active",
+                        reason = "Settings changes are locked until your Strict Mode timer ends."
+                    )
+                    performGlobalAction(GLOBAL_ACTION_BACK)
+                    return@launch
+                }
+            }
+
+            val profiles = appContainer.repository.getEnabledProfiles()
+
+            // 2. App-level & Extension-level foreground checks on window switch
+            if (isWindowSwitch) {
+                val isNewLaunch = pkg != lastPackage
+                lastPackage = pkg
+
+                val launchCount = if (isNewLaunch) {
+                    appContainer.repository.recordAppLaunch(pkg)
+                } else {
+                    appContainer.repository.getTodayLaunchCount(pkg)
+                }
+
+                // Custom personal extensions hook
+                for (ext in ExtensionRegistry.extensions) {
+                    val customReason = ext.onAppForeground(this@BlockerAccessibilityService, pkg)
+                    if (customReason != null) {
+                        appContainer.repository.recordBlockedAttempt(pkg)
+                        overlayManager.show("Blocked by ${ext.displayName}", customReason)
+                        return@launch
+                    }
+                }
+
+                val usageMs = appContainer.usageMonitor.getTodayAppUsageMs(pkg)
+                val appDecision = RuleEvaluator.evaluateAppBlock(
+                    packageName = pkg,
+                    profiles = profiles,
+                    todayUsageMs = usageMs,
+                    todayLaunchCount = launchCount
+                )
+                if (appDecision.shouldBlock) {
+                    appContainer.repository.recordBlockedAttempt(pkg)
+                    val appName = appContainer.usageMonitor.resolveAppName(pkg)
+                    overlayManager.show("Blocked: $appName", appDecision.reason)
+                    return@launch
+                }
+            }
+
+            // 3. In-app Shorts / Reels Blocker
+            val rootNode = rootInActiveWindow ?: return@launch
+            if (checkAndBlockShortForm(pkg, rootNode, profiles)) {
+                appContainer.repository.recordBlockedAttempt(pkg)
+                return@launch
+            }
+
+            // 4. Browser URL Blocker
+            if (pkg in browserPackages) {
+                val urlText = extractBrowserUrl(rootNode)
+                if (!urlText.isNullOrBlank()) {
+                    val urlDecision = RuleEvaluator.findMatchingBlockedUrl(urlText, profiles)
+                    if (urlDecision.shouldBlock) {
+                        appContainer.repository.recordBlockedAttempt(pkg)
+                        overlayManager.show("Website Blocked", urlDecision.reason)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun checkAndBlockShortForm(
+        pkg: String,
+        root: AccessibilityNodeInfo,
+        profiles: List<com.focusshield.app.core.model.ProfileWithTargets>
+    ): Boolean {
+        val now = System.currentTimeMillis()
+        if (now - lastShortsBackTimestampMs < 900L) return false
+
+        val hit = when (pkg) {
+            "com.google.android.youtube" ->
+                RuleEvaluator.isShortFormTargetEnabled(TargetType.YOUTUBE_SHORTS, profiles) &&
+                    hasAnyViewId(root, listOf("reel_recycler", "reel_watch_fragment_root", "shorts_player"))
+
+            "com.instagram.android" ->
+                RuleEvaluator.isShortFormTargetEnabled(TargetType.IG_REELS, profiles) &&
+                    hasAnyViewId(root, listOf("clips_viewer_view_pager", "reel_viewer_root"))
+
+            "com.facebook.katana" ->
+                RuleEvaluator.isShortFormTargetEnabled(TargetType.FB_REELS, profiles) &&
+                    hasAnyViewId(root, listOf("reels_viewer", "fb_reels_container"))
+
+            "com.zhiliaoapp.musically", "com.ss.android.ugc.trill" ->
+                RuleEvaluator.isShortFormTargetEnabled(TargetType.TIKTOK, profiles)
+
+            else -> false
+        }
+
+        if (hit) {
+            lastShortsBackTimestampMs = now
+            performGlobalAction(GLOBAL_ACTION_BACK)
+            return true
+        }
+        return false
+    }
+
+    private fun hasAnyViewId(root: AccessibilityNodeInfo, viewIdFragments: List<String>): Boolean {
+        for (fragment in viewIdFragments) {
+            val fullMatches = root.findAccessibilityNodeInfosByViewId("${root.packageName}:id/$fragment")
+            if (!fullMatches.isNullOrEmpty()) return true
+        }
+        return false
+    }
+
+    private fun extractBrowserUrl(root: AccessibilityNodeInfo): String? {
+        val candidates = listOf(
+            "url_bar",
+            "location_bar_edit_text",
+            "mozac_browser_toolbar_url_view",
+            "search_box_text"
+        )
+        for (id in candidates) {
+            val nodes = root.findAccessibilityNodeInfosByViewId("${root.packageName}:id/$id")
+            val text = nodes?.firstOrNull()?.text?.toString()
+            if (!text.isNullOrBlank()) return text
+        }
+        return null
+    }
+
+    private fun containsFocusShieldTamperText(root: AccessibilityNodeInfo): Boolean {
+        val matches = root.findAccessibilityNodeInfosByText("FocusShield")
+        return !matches.isNullOrEmpty()
+    }
+
+    override fun onInterrupt() {
+        overlayManager.dismiss()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        overlayManager.dismiss()
+        serviceScope.cancel()
+    }
+}

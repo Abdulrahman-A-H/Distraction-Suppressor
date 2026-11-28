@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">FocusShield</string>
+    <string name="accessibility_service_label">FocusShield Blocker Engine</string>
+    <string name="accessibility_service_description">Detects distracting apps, YouTube Shorts, Instagram/Facebook Reels, and blocked websites so FocusShield can protect your focus.</string>
+    <string name="device_admin_label">FocusShield Strict Mode Guard</string>
+    <string name="device_admin_description">Prevents accidental or impulsive uninstallation while Strict Mode is active.</string>
+</resources>

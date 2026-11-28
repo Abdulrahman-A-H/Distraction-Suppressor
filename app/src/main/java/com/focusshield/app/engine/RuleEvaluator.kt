@@ -1,0 +1,128 @@
+package com.focusshield.app.engine
+
+import com.focusshield.app.core.model.ProfileWithTargets
+import com.focusshield.app.core.model.RuleType
+import com.focusshield.app.core.model.TargetType
+import java.util.Calendar
+
+data class BlockDecision(
+    val shouldBlock: Boolean,
+    val profileName: String = "",
+    val reason: String = ""
+)
+
+object RuleEvaluator {
+
+    fun evaluateAppBlock(
+        packageName: String,
+        profiles: List<ProfileWithTargets>,
+        todayUsageMs: Long,
+        todayLaunchCount: Int,
+        nowCalendar: Calendar = Calendar.getInstance()
+    ): BlockDecision {
+        for (item in profiles) {
+            val profile = item.profile
+            if (!profile.isEnabled) continue
+
+            val matchesApp = item.targets.any {
+                it.targetType == TargetType.APP && it.packageName == packageName
+            }
+            if (!matchesApp) continue
+
+            val violated = when (profile.ruleType) {
+                RuleType.ALWAYS -> true to "Always blocked by \"${profile.name}\""
+                RuleType.DAILY_LIMIT -> {
+                    val limitMs = profile.dailyLimitMinutes * 60_000L
+                    (todayUsageMs >= limitMs) to
+                        "Daily limit (${profile.dailyLimitMinutes}m) reached in \"${profile.name}\""
+                }
+                RuleType.SCHEDULE -> {
+                    isWithinSchedule(
+                        daysMask = profile.scheduleDaysMask,
+                        startMinute = profile.startMinute,
+                        endMinute = profile.endMinute,
+                        now = nowCalendar
+                    ) to "Scheduled focus block active in \"${profile.name}\""
+                }
+                RuleType.LAUNCH_COUNT -> {
+                    (todayLaunchCount > profile.maxLaunches) to
+                        "Max launches (${profile.maxLaunches}) reached in \"${profile.name}\""
+                }
+            }
+
+            if (violated.first) {
+                return BlockDecision(
+                    shouldBlock = true,
+                    profileName = profile.name,
+                    reason = violated.second
+                )
+            }
+        }
+        return BlockDecision(shouldBlock = false)
+    }
+
+    fun isShortFormTargetEnabled(
+        targetType: TargetType,
+        profiles: List<ProfileWithTargets>,
+        nowCalendar: Calendar = Calendar.getInstance()
+    ): Boolean {
+        return profiles.any { item ->
+            val p = item.profile
+            if (!p.isEnabled) return@any false
+            val hasTarget = item.targets.any { it.targetType == targetType }
+            if (!hasTarget) return@any false
+            when (p.ruleType) {
+                RuleType.ALWAYS -> true
+                RuleType.SCHEDULE -> isWithinSchedule(p.scheduleDaysMask, p.startMinute, p.endMinute, nowCalendar)
+                else -> true
+            }
+        }
+    }
+
+    fun findMatchingBlockedUrl(
+        urlText: String,
+        profiles: List<ProfileWithTargets>,
+        nowCalendar: Calendar = Calendar.getInstance()
+    ): BlockDecision {
+        val normalized = urlText.lowercase()
+        for (item in profiles) {
+            val p = item.profile
+            if (!p.isEnabled) continue
+            if (p.ruleType == RuleType.SCHEDULE &&
+                !isWithinSchedule(p.scheduleDaysMask, p.startMinute, p.endMinute, nowCalendar)
+            ) continue
+
+            val matchedTarget = item.targets.firstOrNull {
+                it.targetType == TargetType.URL &&
+                    it.urlPattern.isNotBlank() &&
+                    normalized.contains(it.urlPattern.trim().lowercase())
+            }
+            if (matchedTarget != null) {
+                return BlockDecision(
+                    shouldBlock = true,
+                    profileName = p.name,
+                    reason = "Blocked site (${matchedTarget.urlPattern}) by \"${p.name}\""
+                )
+            }
+        }
+        return BlockDecision(shouldBlock = false)
+    }
+
+    fun isWithinSchedule(
+        daysMask: Int,
+        startMinute: Int,
+        endMinute: Int,
+        now: Calendar
+    ): Boolean {
+        val dayBit = 1 shl (now.get(Calendar.DAY_OF_WEEK) - Calendar.SUNDAY)
+        if ((daysMask and dayBit) == 0) return false
+
+        val currentMinute = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
+        return if (startMinute <= endMinute) {
+            currentMinute in startMinute..endMinute
+        } else {
+            // Overnight schedule (e.g. 22:00 -> 06:00)
+            currentMinute >= startMinute || currentMinute <= endMinute
+        }
+    }
+}

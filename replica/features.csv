@@ -1,0 +1,22 @@
+feature,area,priority,original,clone,notes
+Onboarding & Permissions wizard (Usage Stats Overlay Accessibility),onboarding,must,yes,yes,Includes OEM battery optimization check
+Dashboard with daily screen time & quick focus toggle,dashboard,must,yes,yes,Includes live Service Health banner
+App Blocker (Always / Daily Limit / Schedule / Launch Count),blocker,must,yes,yes,Core distraction blocker
+In-app Shorts & Reels Blocker (YouTube Shorts / IG Reels / FB Reels),blocker,must,yes,yes,Uses AccessibilityService node inspection + BACK/redirect
+Website / URL Blocker for mobile browsers,blocker,must,yes,yes,Inspects browser URL bar via AccessibilityService
+Blocking Overlay screen with friction/motivational prompt,blocker,must,yes,yes,Supports split-screen/multi-window detection
+Strict Mode (Timer lock + Settings App Guard),strict-mode,must,yes,yes,Prevents disabling Accessibility or editing rules while locked
+Device Admin / Prevent Uninstall option,strict-mode,must,yes,yes,Optional toggle in Strict Mode
+Pomodoro / Focus Timer linked to a Block Profile,focus,must,yes,yes,Starts/stops selected block profile automatically
+Screen Time & App Usage Analytics,analytics,must,yes,yes,Powered by UsageStatsManager + local Room logs
+100% Offline local storage & JSON backup/restore,data,must,no,yes,Improvement over original: zero telemetry or paywalls
+Service Health Monitor & Watchdog notification,reliability,should,no,yes,Improvement: addresses top Reddit complaint about OEMs killing Accessibility
+Modular Feature-Plugin architecture for personal extensions,architecture,should,no,yes,FocusExtension + ExtensionRegistry ready for custom features
+Strict Alarm (puzzle/challenge to dismiss),alarms,should,yes,no,Phase 2 optional module
+Focus Sounds (ambient noise player),focus,should,yes,no,Phase 2 optional module
+Location-based blocking (Geofencing),blocker,could,yes,no,Phase 2 optional module
+Adult content / keyword filter,blocker,could,yes,no,Phase 2 optional module
+Dark/AMOLED minimal theme,ui,could,yes,yes,Clean Material 3 dark UI
+Stay Focused branding & subscription paywall,branding,skip,yes,skip,Personal clean-room build; no ads/subscriptions
+Cloud sync & user accounts,backend,skip,yes,skip,100% local privacy-first personal app
+Desktop/Chrome extension,platform,skip,yes,skip,User requested Android-only
