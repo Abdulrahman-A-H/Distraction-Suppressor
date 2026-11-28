@@ -1,5 +1,6 @@
 package com.focusshield.app.ui.takebreak
 
+import android.content.Intent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -31,6 +32,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.focusshield.app.AppContainer
@@ -47,6 +49,7 @@ import java.util.Locale
 
 @Composable
 fun TakeBreakScreen(container: AppContainer) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val state by container.takeBreakStore.stateFlow.collectAsState(initial = TakeBreakState())
 
@@ -191,6 +194,11 @@ fun TakeBreakScreen(container: AppContainer) {
                 TextButton(onClick = {
                     scope.launch {
                         container.takeBreakStore.activate(endEpochMs, selectedWhitelist.toSet())
+                        context.startActivity(
+                            Intent(context, TakeBreakLockActivity::class.java).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                            }
+                        )
                     }
                     showConfirmDialog = false
                 }) {

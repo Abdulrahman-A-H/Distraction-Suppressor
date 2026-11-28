@@ -1,12 +1,14 @@
 package com.focusshield.app.engine
 
 import android.accessibilityservice.AccessibilityService
+import android.content.Intent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.focusshield.app.FocusShieldApp
 import com.focusshield.app.core.data.EssentialPackages
 import com.focusshield.app.core.extensions.ExtensionRegistry
 import com.focusshield.app.core.model.TargetType
+import com.focusshield.app.ui.takebreak.TakeBreakLockActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -19,6 +21,7 @@ class BlockerAccessibilityService : AccessibilityService() {
     private lateinit var overlayManager: BlockOverlayManager
     private var lastPackage: String = ""
     private var lastShortsBackTimestampMs: Long = 0L
+    private var lastTakeBreakLaunchMs: Long = 0L
 
     private val browserPackages = setOf(
         "com.android.chrome",
@@ -64,15 +67,25 @@ class BlockerAccessibilityService : AccessibilityService() {
                 }
             }
 
-            // 2. Take a Break Global Phone Lock
-            if (takeBreakActive && isWindowSwitch) {
-                if (!EssentialPackages.isAllowed(this@BlockerAccessibilityService, pkg, takeBreakState.customWhitelist)) {
-                    appContainer.repository.recordBlockedAttempt(pkg)
-                    val remainingMin = ((takeBreakState.untilEpochMs - System.currentTimeMillis()) / 60_000L).coerceAtLeast(1L)
-                    overlayManager.show(
-                        title = "Take a Break Active",
-                        reason = "Phone is locked for $remainingMin more minute(s). Only essential & whitelisted apps are allowed."
-                    )
+            // 2. Take a Break Global Phone Lock (blocks Launcher & all non-whitelisted apps)
+            if (takeBreakActive) {
+                val activePkg = rootInActiveWindow?.packageName?.toString() ?: pkg
+                if (activePkg != packageName &&
+                    !EssentialPackages.isAllowed(this@BlockerAccessibilityService, activePkg, takeBreakState.customWhitelist)
+                ) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastTakeBreakLaunchMs > 400L) {
+                        lastTakeBreakLaunchMs = now
+                        appContainer.repository.recordBlockedAttempt(activePkg)
+                        val lockIntent = Intent(this@BlockerAccessibilityService, TakeBreakLockActivity::class.java).apply {
+                            addFlags(
+                                Intent.FLAG_ACTIVITY_NEW_TASK or
+                                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                                    Intent.FLAG_ACTIVITY_CLEAR_TOP
+                            )
+                        }
+                        startActivity(lockIntent)
+                    }
                     return@launch
                 }
             }

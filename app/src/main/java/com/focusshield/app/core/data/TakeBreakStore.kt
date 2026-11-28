@@ -72,6 +72,8 @@ object EssentialPackages {
     private val staticEssential = setOf(
         "com.android.systemui",
         "com.android.phone",
+        "com.android.incallui",
+        "com.samsung.android.incallui",
         "com.android.dialer",
         "com.google.android.dialer",
         "com.samsung.android.dialer",
@@ -102,14 +104,6 @@ object EssentialPackages {
             Telephony.Sms.getDefaultSmsPackage(context)?.let { result.add(it) }
         }
 
-        // Default Launcher (Home)
-        runCatching {
-            val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
-            context.packageManager.resolveActivity(homeIntent, 0)?.activityInfo?.packageName?.let {
-                result.add(it)
-            }
-        }
-
         // Clock / Alarm handler
         runCatching {
             val alarmIntent = Intent(AlarmClock.ACTION_SHOW_ALARMS)
@@ -127,6 +121,15 @@ object EssentialPackages {
         }
 
         return result
+    }
+
+    /** Returns launchable packages for the Take a Break mini-launcher (essential + custom whitelist). */
+    fun getAllowedLaunchablePackages(context: Context, customWhitelist: Set<String>): List<String> {
+        val essential = resolveAllEssential(context) - setOf("com.android.systemui", context.packageName)
+        val combined = (essential + customWhitelist).distinct()
+        return combined.filter { pkg ->
+            context.packageManager.getLaunchIntentForPackage(pkg) != null
+        }
     }
 
     fun isAllowed(context: Context, packageName: String, customWhitelist: Set<String>): Boolean {

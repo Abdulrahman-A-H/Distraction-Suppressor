@@ -41,6 +41,13 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".ui.takebreak.TakeBreakLockActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:theme="@style/Theme.FocusShield" />
+
         <!-- Accessibility Service: App Blocker, Shorts/Reels Blocker, URL Blocker -->
         <service
             android:name=".engine.BlockerAccessibilityService"

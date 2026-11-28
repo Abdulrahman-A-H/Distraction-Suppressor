@@ -53,31 +53,48 @@ class UsageMonitor(private val context: Context) {
     }
 
     fun getTodayAppUsageMs(packageName: String): Long {
-        val startOfDay = startOfTodayMs()
-        val now = System.currentTimeMillis()
-        val stats = usageStatsManager.queryUsageStats(
-            UsageStatsManager.INTERVAL_DAILY,
-            startOfDay,
-            now
-        ) ?: return 0L
-        return stats
-            .filter { it.packageName == packageName }
-            .sumOf { it.totalTimeInForeground }
+        return getTodayAppSessions(packageName).sumOf { it.durationMs }
     }
 
     fun getTodayUsageBreakdown(): List<AppUsageSummary> {
         val startOfDay = startOfTodayMs()
         val now = System.currentTimeMillis()
-        val stats = usageStatsManager.queryUsageStats(
-            UsageStatsManager.INTERVAL_DAILY,
-            startOfDay,
-            now
-        ) ?: return emptyList()
+        val events = usageStatsManager.queryEvents(startOfDay, now) ?: return emptyList()
+        val event = UsageEvents.Event()
 
-        return stats
-            .groupBy { it.packageName }
-            .mapValues { (_, list) -> list.sumOf { it.totalTimeInForeground } }
-            .filter { (pkg, ms) -> ms > 1_000L && pkg != context.packageName }
+        val activeStartByPkg = mutableMapOf<String, Long>()
+        val totalMsByPkg = mutableMapOf<String, Long>()
+
+        while (events.hasNextEvent()) {
+            events.getNextEvent(event)
+            val pkg = event.packageName ?: continue
+            if (pkg == context.packageName) continue
+
+            when (event.eventType) {
+                UsageEvents.Event.ACTIVITY_RESUMED -> {
+                    if (!activeStartByPkg.containsKey(pkg)) {
+                        activeStartByPkg[pkg] = event.timeStamp
+                    }
+                }
+                UsageEvents.Event.ACTIVITY_PAUSED,
+                UsageEvents.Event.ACTIVITY_STOPPED -> {
+                    val start = activeStartByPkg.remove(pkg)
+                    if (start != null && event.timeStamp >= start) {
+                        totalMsByPkg[pkg] = (totalMsByPkg[pkg] ?: 0L) + (event.timeStamp - start)
+                    }
+                }
+            }
+        }
+
+        // Include any currently open foreground session up to now
+        for ((pkg, start) in activeStartByPkg) {
+            if (now > start) {
+                totalMsByPkg[pkg] = (totalMsByPkg[pkg] ?: 0L) + (now - start)
+            }
+        }
+
+        return totalMsByPkg
+            .filter { (_, ms) -> ms >= 1_000L }
             .map { (pkg, ms) ->
                 AppUsageSummary(
                     packageName = pkg,
