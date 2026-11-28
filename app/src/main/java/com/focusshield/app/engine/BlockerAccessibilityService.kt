@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.focusshield.app.FocusShieldApp
+import com.focusshield.app.core.data.EssentialPackages
 import com.focusshield.app.core.extensions.ExtensionRegistry
 import com.focusshield.app.core.model.TargetType
 import kotlinx.coroutines.CoroutineScope
@@ -47,15 +48,31 @@ class BlockerAccessibilityService : AccessibilityService() {
             val strictActive = strictState.isActive &&
                 (strictState.lockedUntilEpochMs == 0L || System.currentTimeMillis() < strictState.lockedUntilEpochMs)
 
-            // 1. Strict Mode Settings Tamper Guard
-            if (strictActive && strictState.blockSystemSettings && pkg == "com.android.settings") {
+            val takeBreakState = appContainer.takeBreakStore.getSnapshot()
+            val takeBreakActive = takeBreakState.isCurrentlyLocked()
+
+            // 1. Strict Mode / Take a Break Settings Tamper Guard
+            if ((strictActive && strictState.blockSystemSettings || takeBreakActive) && pkg == "com.android.settings") {
                 val root = rootInActiveWindow
                 if (root != null && containsFocusShieldTamperText(root)) {
                     overlayManager.show(
-                        title = "Strict Mode Active",
-                        reason = "Settings changes are locked until your Strict Mode timer ends."
+                        title = if (takeBreakActive) "Take a Break Active" else "Strict Mode Active",
+                        reason = "Settings changes are locked until the timer ends."
                     )
                     performGlobalAction(GLOBAL_ACTION_BACK)
+                    return@launch
+                }
+            }
+
+            // 2. Take a Break Global Phone Lock
+            if (takeBreakActive && isWindowSwitch) {
+                if (!EssentialPackages.isAllowed(this@BlockerAccessibilityService, pkg, takeBreakState.customWhitelist)) {
+                    appContainer.repository.recordBlockedAttempt(pkg)
+                    val remainingMin = ((takeBreakState.untilEpochMs - System.currentTimeMillis()) / 60_000L).coerceAtLeast(1L)
+                    overlayManager.show(
+                        title = "Take a Break Active",
+                        reason = "Phone is locked for $remainingMin more minute(s). Only essential & whitelisted apps are allowed."
+                    )
                     return@launch
                 }
             }

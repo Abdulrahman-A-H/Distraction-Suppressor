@@ -1,5 +1,6 @@
 package com.focusshield.app.ui.stats
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -30,7 +31,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Composable
-fun StatsScreen(container: AppContainer) {
+fun StatsScreen(
+    container: AppContainer,
+    onAppClick: (String) -> Unit
+) {
     val context = LocalContext.current
     val hasUsage = remember { PermissionHelper.hasUsageStatsPermission(context) }
     var breakdown by remember { mutableStateOf<List<AppUsageSummary>>(emptyList()) }
@@ -84,7 +88,9 @@ fun StatsScreen(container: AppContainer) {
                     val ratio = (item.foregroundTimeMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
                     Card(
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onAppClick(item.packageName) }
                     ) {
                         Column(
                             modifier = Modifier.padding(14.dp),

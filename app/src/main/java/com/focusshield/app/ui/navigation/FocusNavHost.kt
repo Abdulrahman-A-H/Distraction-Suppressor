@@ -31,8 +31,11 @@ import com.focusshield.app.ui.dashboard.DashboardScreen
 import com.focusshield.app.ui.focus.FocusScreen
 import com.focusshield.app.ui.onboarding.OnboardingScreen
 import com.focusshield.app.ui.settings.SettingsScreen
+import com.focusshield.app.ui.stats.AppTimelineScreen
 import com.focusshield.app.ui.stats.StatsScreen
 import com.focusshield.app.ui.strict.StrictModeScreen
+import com.focusshield.app.ui.takebreak.TakeBreakScreen
+import android.net.Uri
 
 private data class BottomTab(val route: String, val label: String, val icon: ImageVector)
 
@@ -95,6 +98,7 @@ fun FocusNavHost(container: AppContainer) {
                     container = container,
                     onOpenPermissions = { navController.navigate("onboarding") },
                     onOpenStrictMode = { navController.navigate("strict") },
+                    onOpenTakeBreak = { navController.navigate("take_break") },
                     onOpenFocus = { navController.navigate("focus") },
                     onOpenBlocks = { navController.navigate("blocks") }
                 )
@@ -121,7 +125,26 @@ fun FocusNavHost(container: AppContainer) {
                 FocusScreen(container = container)
             }
             composable("stats") {
-                StatsScreen(container = container)
+                StatsScreen(
+                    container = container,
+                    onAppClick = { pkg ->
+                        navController.navigate("app_timeline/${Uri.encode(pkg)}")
+                    }
+                )
+            }
+            composable(
+                route = "app_timeline/{packageName}",
+                arguments = listOf(navArgument("packageName") { type = NavType.StringType })
+            ) { entry ->
+                val pkg = Uri.decode(entry.arguments?.getString("packageName") ?: "")
+                AppTimelineScreen(
+                    container = container,
+                    packageName = pkg,
+                    onBack = { navController.popBackStack() }
+                )
+            }
+            composable("take_break") {
+                TakeBreakScreen(container = container)
             }
             composable("strict") {
                 StrictModeScreen(container = container)

@@ -8,7 +8,9 @@ Blocking Overlay screen with friction/motivational prompt,blocker,must,yes,yes,S
 Strict Mode (Timer lock + Settings App Guard),strict-mode,must,yes,yes,Prevents disabling Accessibility or editing rules while locked
 Device Admin / Prevent Uninstall option,strict-mode,must,yes,yes,Optional toggle in Strict Mode
 Pomodoro / Focus Timer linked to a Block Profile,focus,must,yes,yes,Starts/stops selected block profile automatically
-Screen Time & App Usage Analytics,analytics,must,yes,yes,Powered by UsageStatsManager + local Room logs
+Screen Time & App Usage Analytics,analytics,must,yes,yes,Powered by UsageStatsManager + 24h per-app session timeline
+Take a Break Mode (global phone lock + essential/custom whitelist),blocker,must,yes,yes,Non-negotiable Phone/SMS/Clock/Contacts + pre-lock custom whitelist
+Flexible Date & Clock End Picker for Strict Mode and Take a Break,strict-mode,should,yes,yes,Quick presets plus Material 3 DatePicker + TimePicker
 100% Offline local storage & JSON backup/restore,data,must,no,yes,Improvement over original: zero telemetry or paywalls
 Service Health Monitor & Watchdog notification,reliability,should,no,yes,Improvement: addresses top Reddit complaint about OEMs killing Accessibility
 Modular Feature-Plugin architecture for personal extensions,architecture,should,no,yes,FocusExtension + ExtensionRegistry ready for custom features

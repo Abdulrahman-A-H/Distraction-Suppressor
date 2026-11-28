@@ -35,6 +35,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.focusshield.app.AppContainer
+import com.focusshield.app.core.data.TakeBreakState
 import com.focusshield.app.core.extensions.ExtensionRegistry
 import com.focusshield.app.core.permissions.PermissionHelper
 
@@ -43,6 +44,7 @@ fun DashboardScreen(
     container: AppContainer,
     onOpenPermissions: () -> Unit,
     onOpenStrictMode: () -> Unit,
+    onOpenTakeBreak: () -> Unit,
     onOpenFocus: () -> Unit,
     onOpenBlocks: () -> Unit
 ) {
@@ -65,11 +67,13 @@ fun DashboardScreen(
     val strictState by container.repository.observeStrictLock().collectAsState(
         initial = com.focusshield.app.core.model.StrictLockEntity()
     )
+    val takeBreakState by container.takeBreakStore.stateFlow.collectAsState(initial = TakeBreakState())
     val timerState by container.focusTimer.state.collectAsState()
 
     val activeProfilesCount = profiles.count { it.profile.isEnabled }
     val strictActive = strictState.isActive &&
         (strictState.lockedUntilEpochMs == 0L || System.currentTimeMillis() < strictState.lockedUntilEpochMs)
+    val takeBreakActive = takeBreakState.isCurrentlyLocked()
 
     Column(
         modifier = Modifier
@@ -171,6 +175,35 @@ fun DashboardScreen(
             }
             OutlinedButton(onClick = onOpenBlocks, modifier = Modifier.weight(1f)) {
                 Text("Manage Blocks")
+            }
+        }
+
+        // Take a Break Card
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (takeBreakActive) "Take a Break: LOCKED" else "Take a Break Mode",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (takeBreakActive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = if (takeBreakActive) "Only essential & whitelisted apps allowed." else "Lock entire phone except Calls, SMS, Clock, Contacts & your whitelist.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                OutlinedButton(onClick = onOpenTakeBreak) {
+                    Text(if (takeBreakActive) "Status" else "Start")
+                }
             }
         }
 

@@ -1,5 +1,6 @@
 package com.focusshield.app.engine
 
+import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
@@ -16,6 +17,13 @@ data class AppUsageSummary(
     val appName: String,
     val foregroundTimeMs: Long
 )
+
+data class UsageSession(
+    val startMs: Long,
+    val endMs: Long
+) {
+    val durationMs: Long get() = (endMs - startMs).coerceAtLeast(0L)
+}
 
 class UsageMonitor(private val context: Context) {
 
@@ -78,6 +86,40 @@ class UsageMonitor(private val context: Context) {
                 )
             }
             .sortedByDescending { it.foregroundTimeMs }
+    }
+
+    fun getTodayAppSessions(packageName: String): List<UsageSession> {
+        val startOfDay = startOfTodayMs()
+        val now = System.currentTimeMillis()
+        val events = usageStatsManager.queryEvents(startOfDay, now) ?: return emptyList()
+        val event = UsageEvents.Event()
+        val sessions = mutableListOf<UsageSession>()
+        var openStartMs: Long? = null
+
+        while (events.hasNextEvent()) {
+            events.getNextEvent(event)
+            if (event.packageName != packageName) continue
+            when (event.eventType) {
+                UsageEvents.Event.ACTIVITY_RESUMED -> {
+                    if (openStartMs == null) {
+                        openStartMs = event.timeStamp
+                    }
+                }
+                UsageEvents.Event.ACTIVITY_PAUSED,
+                UsageEvents.Event.ACTIVITY_STOPPED -> {
+                    val start = openStartMs
+                    if (start != null && event.timeStamp >= start) {
+                        sessions.add(UsageSession(startMs = start, endMs = event.timeStamp))
+                        openStartMs = null
+                    }
+                }
+            }
+        }
+        val trailingStart = openStartMs
+        if (trailingStart != null && now > trailingStart) {
+            sessions.add(UsageSession(startMs = trailingStart, endMs = now))
+        }
+        return sessions.filter { it.durationMs >= 1_000L }
     }
 
     fun resolveAppName(packageName: String): String {
