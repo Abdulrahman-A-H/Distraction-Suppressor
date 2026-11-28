@@ -2,7 +2,8 @@ feature,area,priority,original,clone,notes
 Onboarding & Permissions wizard (Usage Stats Overlay Accessibility),onboarding,must,yes,yes,Includes OEM battery optimization check
 Dashboard with daily screen time & quick focus toggle,dashboard,must,yes,yes,Includes live Service Health banner
 App Blocker (Always / Daily Limit / Schedule / Launch Count),blocker,must,yes,yes,Core distraction blocker
-In-app Shorts & Reels Blocker (YouTube Shorts / IG Reels / FB Reels),blocker,must,yes,yes,Uses AccessibilityService node inspection + BACK/redirect
+In-app Shorts & Reels Blocker (YouTube Shorts / IG Reels / FB Reels),blocker,must,yes,yes,Blocks both in-app and browser (/shorts /reel) URLs
+WhatsApp Updates / Status Blocker,blocker,should,yes,yes,Blocks WhatsApp Status/Updates tab while keeping Chats open
 Website / URL Blocker for mobile browsers,blocker,must,yes,yes,Inspects browser URL bar via AccessibilityService
 Blocking Overlay screen with friction/motivational prompt,blocker,must,yes,yes,Supports split-screen/multi-window detection
 Strict Mode (Timer lock + Settings App Guard),strict-mode,must,yes,yes,Prevents disabling Accessibility or editing rules while locked

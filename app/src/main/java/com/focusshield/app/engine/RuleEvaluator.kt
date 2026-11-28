@@ -79,6 +79,32 @@ object RuleEvaluator {
         }
     }
 
+    fun findMatchingShortFormBrowserUrl(
+        urlText: String,
+        profiles: List<ProfileWithTargets>,
+        nowCalendar: Calendar = Calendar.getInstance()
+    ): BlockDecision {
+        val normalized = urlText.lowercase()
+        val isYtShorts = normalized.contains("youtube.com/shorts") || normalized.contains("youtu.be/shorts")
+        val isFbReels = normalized.contains("facebook.com/reel") || normalized.contains("facebook.com/reels")
+        val isIgReels = normalized.contains("instagram.com/reel") || normalized.contains("instagram.com/reels")
+        val isTikTok = normalized.contains("tiktok.com/")
+
+        val matchedType = when {
+            isYtShorts && isShortFormTargetEnabled(TargetType.YOUTUBE_SHORTS, profiles, nowCalendar) -> "YouTube Shorts"
+            isFbReels && isShortFormTargetEnabled(TargetType.FB_REELS, profiles, nowCalendar) -> "Facebook Reels"
+            isIgReels && isShortFormTargetEnabled(TargetType.IG_REELS, profiles, nowCalendar) -> "Instagram Reels"
+            isTikTok && isShortFormTargetEnabled(TargetType.TIKTOK, profiles, nowCalendar) -> "TikTok"
+            else -> null
+        }
+
+        return if (matchedType != null) {
+            BlockDecision(shouldBlock = true, reason = "$matchedType blocked in browser")
+        } else {
+            BlockDecision(shouldBlock = false)
+        }
+    }
+
     fun findMatchingBlockedUrl(
         urlText: String,
         profiles: List<ProfileWithTargets>,

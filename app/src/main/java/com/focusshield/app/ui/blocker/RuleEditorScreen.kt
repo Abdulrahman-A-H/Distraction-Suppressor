@@ -147,7 +147,8 @@ fun RuleEditorScreen(
                 TargetType.YOUTUBE_SHORTS to "YouTube Shorts",
                 TargetType.IG_REELS to "IG Reels",
                 TargetType.FB_REELS to "FB Reels",
-                TargetType.TIKTOK to "TikTok"
+                TargetType.TIKTOK to "TikTok",
+                TargetType.WHATSAPP_STATUS to "WA Updates/Status"
             ).forEach { (type, label) ->
                 val selected = type in selectedShortForm
                 FilterChip(

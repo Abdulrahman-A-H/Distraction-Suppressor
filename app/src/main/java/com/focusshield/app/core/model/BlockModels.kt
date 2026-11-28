@@ -20,6 +20,7 @@ enum class TargetType {
     IG_REELS,
     FB_REELS,
     TIKTOK,
+    WHATSAPP_STATUS,
     URL
 }
 

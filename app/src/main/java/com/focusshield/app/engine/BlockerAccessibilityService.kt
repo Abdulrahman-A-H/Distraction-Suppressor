@@ -2,6 +2,7 @@ package com.focusshield.app.engine
 
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
+import android.net.Uri
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.focusshield.app.FocusShieldApp
@@ -135,10 +136,31 @@ class BlockerAccessibilityService : AccessibilityService() {
                 return@launch
             }
 
-            // 4. Browser URL Blocker
+            // 4. Browser URL & Browser Shorts/Reels Blocker
             if (pkg in browserPackages) {
                 val urlText = extractBrowserUrl(rootNode)
                 if (!urlText.isNullOrBlank()) {
+                    val shortFormDecision = RuleEvaluator.findMatchingShortFormBrowserUrl(urlText, profiles)
+                    if (shortFormDecision.shouldBlock) {
+                        val now = System.currentTimeMillis()
+                        if (now - lastShortsBackTimestampMs > 1_000L) {
+                            lastShortsBackTimestampMs = now
+                            appContainer.repository.recordBlockedAttempt(pkg)
+                            // Exit the site completely by opening a blank tab in the browser
+                            runCatching {
+                                startActivity(
+                                    Intent(Intent.ACTION_VIEW, Uri.parse("about:blank")).apply {
+                                        setPackage(pkg)
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                )
+                            }.onFailure {
+                                performGlobalAction(GLOBAL_ACTION_BACK)
+                            }
+                        }
+                        return@launch
+                    }
+
                     val urlDecision = RuleEvaluator.findMatchingBlockedUrl(urlText, profiles)
                     if (urlDecision.shouldBlock) {
                         appContainer.repository.recordBlockedAttempt(pkg)
@@ -173,6 +195,10 @@ class BlockerAccessibilityService : AccessibilityService() {
             "com.zhiliaoapp.musically", "com.ss.android.ugc.trill" ->
                 RuleEvaluator.isShortFormTargetEnabled(TargetType.TIKTOK, profiles)
 
+            "com.whatsapp", "com.whatsapp.w4b" ->
+                RuleEvaluator.isShortFormTargetEnabled(TargetType.WHATSAPP_STATUS, profiles) &&
+                    isWhatsAppUpdatesOrStatusOpen(root)
+
             else -> false
         }
 
@@ -180,6 +206,20 @@ class BlockerAccessibilityService : AccessibilityService() {
             lastShortsBackTimestampMs = now
             performGlobalAction(GLOBAL_ACTION_BACK)
             return true
+        }
+        return false
+    }
+
+    private fun isWhatsAppUpdatesOrStatusOpen(root: AccessibilityNodeInfo): Boolean {
+        if (hasAnyViewId(root, listOf("statuses_fragment", "updates_fragment", "status_playback_activity", "my_status_container"))) {
+            return true
+        }
+        val tabKeywords = listOf("Updates", "Status", "المستجدات", "الحالة")
+        for (kw in tabKeywords) {
+            val nodes = root.findAccessibilityNodeInfosByText(kw) ?: continue
+            if (nodes.any { it.isSelected }) {
+                return true
+            }
         }
         return false
     }
