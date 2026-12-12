@@ -33,6 +33,23 @@ data class DashboardAnalytics(
     val todayBrowsingTimeMs: Long = 0L
 )
 
+sealed class GlobalTimelineItem {
+    abstract val timestampMs: Long
+
+    data class AppUsage(
+        val packageName: String,
+        val appName: String,
+        override val timestampMs: Long,
+        val durationMs: Long
+    ) : GlobalTimelineItem()
+
+    data class ScreenState(
+        val isLocked: Boolean,
+        override val timestampMs: Long,
+        val sincePreviousMs: Long
+    ) : GlobalTimelineItem()
+}
+
 class UsageMonitor(private val context: Context) {
 
     private val usageStatsManager =
@@ -171,6 +188,80 @@ class UsageMonitor(private val context: Context) {
             }
         }
         return WindowStats(totalMs = totalMs, launches = launches, browsingMs = browsingMs)
+    }
+
+    fun getTodayGlobalTimeline(): List<GlobalTimelineItem> {
+        val startOfDay = startOfTodayMs()
+        val now = System.currentTimeMillis()
+        val events = usageStatsManager.queryEvents(startOfDay, now) ?: return emptyList()
+        val event = UsageEvents.Event()
+
+        val items = mutableListOf<GlobalTimelineItem>()
+        val activeStartByPkg = mutableMapOf<String, Long>()
+        var lastScreenEventMs = startOfDay
+
+        while (events.hasNextEvent()) {
+            events.getNextEvent(event)
+            val pkg = event.packageName ?: ""
+            when (event.eventType) {
+                UsageEvents.Event.ACTIVITY_RESUMED -> {
+                    if (pkg.isNotEmpty() && pkg != context.packageName && !activeStartByPkg.containsKey(pkg)) {
+                        activeStartByPkg[pkg] = event.timeStamp
+                    }
+                }
+                UsageEvents.Event.ACTIVITY_PAUSED,
+                UsageEvents.Event.ACTIVITY_STOPPED -> {
+                    val start = activeStartByPkg.remove(pkg)
+                    if (start != null && event.timeStamp >= start) {
+                        items.add(
+                            GlobalTimelineItem.AppUsage(
+                                packageName = pkg,
+                                appName = resolveAppName(pkg),
+                                timestampMs = start,
+                                durationMs = event.timeStamp - start
+                            )
+                        )
+                    }
+                }
+                UsageEvents.Event.SCREEN_NON_INTERACTIVE -> {
+                    val delta = (event.timeStamp - lastScreenEventMs).coerceAtLeast(0L)
+                    lastScreenEventMs = event.timeStamp
+                    items.add(
+                        GlobalTimelineItem.ScreenState(
+                            isLocked = true,
+                            timestampMs = event.timeStamp,
+                            sincePreviousMs = delta
+                        )
+                    )
+                }
+                UsageEvents.Event.SCREEN_INTERACTIVE -> {
+                    val delta = (event.timeStamp - lastScreenEventMs).coerceAtLeast(0L)
+                    lastScreenEventMs = event.timeStamp
+                    items.add(
+                        GlobalTimelineItem.ScreenState(
+                            isLocked = false,
+                            timestampMs = event.timeStamp,
+                            sincePreviousMs = delta
+                        )
+                    )
+                }
+            }
+        }
+
+        for ((pkg, start) in activeStartByPkg) {
+            if (now > start) {
+                items.add(
+                    GlobalTimelineItem.AppUsage(
+                        packageName = pkg,
+                        appName = resolveAppName(pkg),
+                        timestampMs = start,
+                        durationMs = now - start
+                    )
+                )
+            }
+        }
+
+        return items.sortedByDescending { it.timestampMs }
     }
 
     fun getTodayAppSessions(packageName: String): List<UsageSession> {
