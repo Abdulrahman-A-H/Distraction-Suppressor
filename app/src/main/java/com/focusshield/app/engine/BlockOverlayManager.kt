@@ -5,24 +5,27 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
+import android.os.CountDownTimer
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 
 class BlockOverlayManager(private val context: Context) {
 
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private var overlayView: View? = null
+    private var isShowingTakeBreak: Boolean = false
+    private var activeTimer: CountDownTimer? = null
 
     fun show(title: String, reason: String) {
         if (!Settings.canDrawOverlays(context)) return
-        if (overlayView != null) {
-            dismiss()
-        }
+        dismiss()
 
         val container = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -78,35 +81,180 @@ class BlockOverlayManager(private val context: Context) {
         container.addView(subtitle)
         container.addView(closeBtn)
 
+        attachOverlay(container, takeBreak = false)
+    }
+
+    /**
+     * Full-screen sealed phone shield for Take a Break Mode.
+     * Uses SYSTEM_ALERT_WINDOW so OEM Background Activity Launch restrictions cannot bypass it.
+     */
+    fun showTakeBreakShield(
+        untilEpochMs: Long,
+        allowedApps: List<Pair<String, String>>
+    ) {
+        if (!Settings.canDrawOverlays(context)) return
+        if (isShowingTakeBreak && overlayView != null) return
+        dismiss()
+
+        val root = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setBackgroundColor(Color.parseColor("#FA090D16"))
+            setPadding(56, 120, 56, 64)
+        }
+
+        val badge = TextView(context).apply {
+            text = "TAKE A BREAK • PHONE SEALED"
+            textSize = 13f
+            letterSpacing = 0.14f
+            setTextColor(Color.parseColor("#EF4444"))
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+        }
+
+        val countdownText = TextView(context).apply {
+            textSize = 42f
+            setTextColor(Color.parseColor("#3B82F6"))
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setPadding(0, 24, 0, 12)
+        }
+
+        val subtitle = TextView(context).apply {
+            text = "Only essential & whitelisted apps are accessible until the timer ends."
+            textSize = 14f
+            setTextColor(Color.parseColor("#94A3B4"))
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, 32)
+        }
+
+        val sectionLabel = TextView(context).apply {
+            text = "ALLOWED APPS"
+            textSize = 12f
+            letterSpacing = 0.12f
+            setTextColor(Color.parseColor("#CBD5E1"))
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, 8, 0, 16)
+        }
+
+        val listContainer = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        val pm = context.packageManager
+        for ((pkg, appName) in allowedApps) {
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setBackgroundColor(Color.parseColor("#1E293B"))
+                setPadding(28, 22, 28, 22)
+                val lp = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { setMargins(0, 0, 0, 18) }
+                layoutParams = lp
+                setOnClickListener {
+                    val launchIntent = pm.getLaunchIntentForPackage(pkg)
+                    if (launchIntent != null) {
+                        dismiss()
+                        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        context.startActivity(launchIntent)
+                    }
+                }
+            }
+
+            runCatching { pm.getApplicationIcon(pkg) }.getOrNull()?.let { iconDrawable ->
+                val iconView = ImageView(context).apply {
+                    setImageDrawable(iconDrawable)
+                    val iconLp = LinearLayout.LayoutParams(72, 72).apply {
+                        setMargins(0, 0, 28, 0)
+                    }
+                    layoutParams = iconLp
+                }
+                row.addView(iconView)
+            }
+
+            val label = TextView(context).apply {
+                text = appName
+                textSize = 16f
+                setTextColor(Color.WHITE)
+                typeface = Typeface.DEFAULT_BOLD
+            }
+            row.addView(label)
+            listContainer.addView(row)
+        }
+
+        val scroll = ScrollView(context).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+            addView(listContainer)
+        }
+
+        root.addView(badge)
+        root.addView(countdownText)
+        root.addView(subtitle)
+        root.addView(sectionLabel)
+        root.addView(scroll)
+
+        val remainingMs = (untilEpochMs - System.currentTimeMillis()).coerceAtLeast(1_000L)
+        activeTimer = object : CountDownTimer(remainingMs, 1_000L) {
+            override fun onTick(millisUntilFinished: Long) {
+                val totalSec = millisUntilFinished / 1000L
+                val h = totalSec / 3600
+                val m = (totalSec % 3600) / 60
+                val s = totalSec % 60
+                countdownText.text = "%02d:%02d:%02d".format(h, m, s)
+            }
+
+            override fun onFinish() {
+                dismiss()
+            }
+        }.start()
+
+        attachOverlay(root, takeBreak = true)
+    }
+
+    fun dismissTakeBreakIfShowing() {
+        if (isShowingTakeBreak) {
+            dismiss()
+        }
+    }
+
+    private fun attachOverlay(view: View, takeBreak: Boolean) {
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.CENTER
         }
 
-        // Allow button clicks on the overlay
-        params.flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-
         try {
-            windowManager.addView(container, params)
-            overlayView = container
+            windowManager.addView(view, params)
+            overlayView = view
+            isShowingTakeBreak = takeBreak
         } catch (_: Exception) {
             overlayView = null
+            isShowingTakeBreak = false
         }
     }
 
     fun dismiss() {
-        val view = overlayView ?: return
-        try {
-            windowManager.removeView(view)
-        } catch (_: Exception) {
-        } finally {
-            overlayView = null
+        activeTimer?.cancel()
+        activeTimer = null
+        val view = overlayView
+        isShowingTakeBreak = false
+        overlayView = null
+        if (view != null) {
+            try {
+                windowManager.removeView(view)
+            } catch (_: Exception) {
+            }
         }
     }
 }

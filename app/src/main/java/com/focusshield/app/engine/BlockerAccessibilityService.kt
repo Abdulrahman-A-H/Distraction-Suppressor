@@ -62,27 +62,46 @@ class BlockerAccessibilityService : AccessibilityService() {
                 }
             }
 
-            // 2. Take a Break Global Phone Lock (blocks Launcher & all non-whitelisted apps)
+            // 2. Take a Break Global Phone Lock (blocks Launcher & all non-whitelisted apps via guaranteed Overlay)
             if (takeBreakActive) {
                 val activePkg = rootInActiveWindow?.packageName?.toString() ?: pkg
                 if (activePkg != packageName &&
                     !EssentialPackages.isAllowed(this@BlockerAccessibilityService, activePkg, takeBreakState.customWhitelist)
                 ) {
+                    appContainer.repository.recordBlockedAttempt(activePkg)
+                    val allowedApps = EssentialPackages
+                        .getAllowedLaunchablePackages(this@BlockerAccessibilityService, takeBreakState.customWhitelist)
+                        .map { p -> p to appContainer.usageMonitor.resolveAppName(p) }
+                        .sortedBy { it.second.lowercase() }
+
+                    overlayManager.showTakeBreakShield(
+                        untilEpochMs = takeBreakState.untilEpochMs,
+                        allowedApps = allowedApps
+                    )
+
                     val now = System.currentTimeMillis()
-                    if (now - lastTakeBreakLaunchMs > 400L) {
+                    if (now - lastTakeBreakLaunchMs > 800L) {
                         lastTakeBreakLaunchMs = now
-                        appContainer.repository.recordBlockedAttempt(activePkg)
-                        val lockIntent = Intent(this@BlockerAccessibilityService, TakeBreakLockActivity::class.java).apply {
-                            addFlags(
-                                Intent.FLAG_ACTIVITY_NEW_TASK or
-                                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                                    Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        runCatching {
+                            startActivity(
+                                Intent(this@BlockerAccessibilityService, TakeBreakLockActivity::class.java).apply {
+                                    addFlags(
+                                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                                            Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                                            Intent.FLAG_ACTIVITY_CLEAR_TOP
+                                    )
+                                }
                             )
                         }
-                        startActivity(lockIntent)
                     }
                     return@launch
+                } else if (EssentialPackages.isAllowed(this@BlockerAccessibilityService, activePkg, takeBreakState.customWhitelist) &&
+                    activePkg != "com.android.systemui"
+                ) {
+                    overlayManager.dismissTakeBreakIfShowing()
                 }
+            } else {
+                overlayManager.dismissTakeBreakIfShowing()
             }
 
             val profiles = appContainer.repository.getEnabledProfiles()
