@@ -119,6 +119,7 @@ fun DashboardScreen(
     LaunchedEffect(permStatus.usageStatsGranted) {
         if (permStatus.usageStatsGranted) {
             analytics = withContext(Dispatchers.IO) {
+                container.usageMonitor.syncRecentHistoryToDatabase(container.repository)
                 container.usageMonitor.getDashboardAnalytics(RuleEvaluator.BROWSER_PACKAGES)
             }
         }

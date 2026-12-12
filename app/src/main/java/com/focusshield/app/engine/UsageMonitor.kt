@@ -5,7 +5,13 @@ import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import com.focusshield.app.core.data.BlockRepository
+import com.focusshield.app.core.model.ScreenEventEntity
+import com.focusshield.app.core.model.UsageSessionEntity
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 
 data class InstalledAppInfo(
     val packageName: String,
@@ -262,6 +268,72 @@ class UsageMonitor(private val context: Context) {
         }
 
         return items.sortedByDescending { it.timestampMs }
+    }
+
+    /** Archives recent Android UsageEvents into permanent Room tables so data is never lost after OS purge. */
+    suspend fun syncRecentHistoryToDatabase(repository: BlockRepository) {
+        val sevenDaysAgo = startOfTodayMs() - 6 * 24 * 60 * 60_000L
+        val now = System.currentTimeMillis()
+        val events = usageStatsManager.queryEvents(sevenDaysAgo, now) ?: return
+        val event = UsageEvents.Event()
+        val dateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+
+        val activeStartByPkg = mutableMapOf<String, Long>()
+        val sessions = mutableListOf<UsageSessionEntity>()
+        val screenEvents = mutableListOf<ScreenEventEntity>()
+        var lastScreenMs = sevenDaysAgo
+
+        while (events.hasNextEvent()) {
+            events.getNextEvent(event)
+            val pkg = event.packageName ?: ""
+            when (event.eventType) {
+                UsageEvents.Event.ACTIVITY_RESUMED -> {
+                    if (pkg.isNotEmpty() && pkg != context.packageName && !activeStartByPkg.containsKey(pkg)) {
+                        activeStartByPkg[pkg] = event.timeStamp
+                    }
+                }
+                UsageEvents.Event.ACTIVITY_PAUSED,
+                UsageEvents.Event.ACTIVITY_STOPPED -> {
+                    val start = activeStartByPkg.remove(pkg)
+                    if (start != null && event.timeStamp > start) {
+                        sessions.add(
+                            UsageSessionEntity(
+                                packageName = pkg,
+                                appName = resolveAppName(pkg),
+                                dateIso = dateFmt.format(Date(start)),
+                                startMs = start,
+                                endMs = event.timeStamp
+                            )
+                        )
+                    }
+                }
+                UsageEvents.Event.SCREEN_NON_INTERACTIVE -> {
+                    val delta = (event.timeStamp - lastScreenMs).coerceAtLeast(0L)
+                    lastScreenMs = event.timeStamp
+                    screenEvents.add(
+                        ScreenEventEntity(
+                            isLocked = true,
+                            dateIso = dateFmt.format(Date(event.timeStamp)),
+                            timestampMs = event.timeStamp,
+                            sincePreviousMs = delta
+                        )
+                    )
+                }
+                UsageEvents.Event.SCREEN_INTERACTIVE -> {
+                    val delta = (event.timeStamp - lastScreenMs).coerceAtLeast(0L)
+                    lastScreenMs = event.timeStamp
+                    screenEvents.add(
+                        ScreenEventEntity(
+                            isLocked = false,
+                            dateIso = dateFmt.format(Date(event.timeStamp)),
+                            timestampMs = event.timeStamp,
+                            sincePreviousMs = delta
+                        )
+                    )
+                }
+            }
+        }
+        repository.archiveHistory(sessions, screenEvents)
     }
 
     fun getTodayAppSessions(packageName: String): List<UsageSession> {

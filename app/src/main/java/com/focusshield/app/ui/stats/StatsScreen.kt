@@ -71,6 +71,7 @@ fun StatsScreen(
     LaunchedEffect(hasUsage) {
         if (hasUsage) {
             withContext(Dispatchers.IO) {
+                container.usageMonitor.syncRecentHistoryToDatabase(container.repository)
                 breakdown = container.usageMonitor.getTodayUsageBreakdown()
                 timeline = container.usageMonitor.getTodayGlobalTimeline()
             }

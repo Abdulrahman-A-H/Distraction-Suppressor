@@ -13,14 +13,18 @@ import androidx.room.Transaction
 import androidx.room.TypeConverter
 import androidx.room.TypeConverters
 import androidx.room.Update
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.focusshield.app.core.model.BlockProfileEntity
 import com.focusshield.app.core.model.BlockedTargetEntity
 import com.focusshield.app.core.model.LockType
 import com.focusshield.app.core.model.ProfileWithTargets
 import com.focusshield.app.core.model.RuleType
+import com.focusshield.app.core.model.ScreenEventEntity
 import com.focusshield.app.core.model.StrictLockEntity
 import com.focusshield.app.core.model.TargetType
 import com.focusshield.app.core.model.UsageLogEntity
+import com.focusshield.app.core.model.UsageSessionEntity
 import kotlinx.coroutines.flow.Flow
 
 class FocusTypeConverters {
@@ -110,6 +114,24 @@ interface UsageLogDao {
 
     @Query("SELECT COALESCE(SUM(blockedAttempts), 0) FROM usage_logs WHERE dateIso = :dateIso")
     fun observeTotalBlockedToday(dateIso: String): Flow<Int>
+
+    @Query("SELECT * FROM usage_logs ORDER BY dateIso ASC, foregroundMs DESC")
+    suspend fun getAllUsageLogs(): List<UsageLogEntity>
+}
+
+@Dao
+interface UsageHistoryDao {
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertSessions(sessions: List<UsageSessionEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertScreenEvents(events: List<ScreenEventEntity>)
+
+    @Query("SELECT * FROM usage_sessions ORDER BY startMs ASC")
+    suspend fun getAllSessions(): List<UsageSessionEntity>
+
+    @Query("SELECT * FROM screen_events ORDER BY timestampMs ASC")
+    suspend fun getAllScreenEvents(): List<ScreenEventEntity>
 }
 
 @Database(
@@ -117,9 +139,11 @@ interface UsageLogDao {
         BlockProfileEntity::class,
         BlockedTargetEntity::class,
         StrictLockEntity::class,
-        UsageLogEntity::class
+        UsageLogEntity::class,
+        UsageSessionEntity::class,
+        ScreenEventEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 @TypeConverters(FocusTypeConverters::class)
@@ -127,10 +151,45 @@ abstract class FocusDatabase : RoomDatabase() {
     abstract fun blockProfileDao(): BlockProfileDao
     abstract fun strictLockDao(): StrictLockDao
     abstract fun usageLogDao(): UsageLogDao
+    abstract fun usageHistoryDao(): UsageHistoryDao
 
     companion object {
         @Volatile
         private var INSTANCE: FocusDatabase? = null
+
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `usage_sessions` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `packageName` TEXT NOT NULL,
+                        `appName` TEXT NOT NULL,
+                        `dateIso` TEXT NOT NULL,
+                        `startMs` INTEGER NOT NULL,
+                        `endMs` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_usage_sessions_packageName_startMs` ON `usage_sessions` (`packageName`, `startMs`)"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `screen_events` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `isLocked` INTEGER NOT NULL,
+                        `dateIso` TEXT NOT NULL,
+                        `timestampMs` INTEGER NOT NULL,
+                        `sincePreviousMs` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_screen_events_isLocked_timestampMs` ON `screen_events` (`isLocked`, `timestampMs`)"
+                )
+            }
+        }
 
         fun getInstance(context: Context): FocusDatabase {
             return INSTANCE ?: synchronized(this) {
@@ -138,7 +197,7 @@ abstract class FocusDatabase : RoomDatabase() {
                     context.applicationContext,
                     FocusDatabase::class.java,
                     "focus_shield.db"
-                ).build().also { INSTANCE = it }
+                ).addMigrations(MIGRATION_1_2).build().also { INSTANCE = it }
             }
         }
     }

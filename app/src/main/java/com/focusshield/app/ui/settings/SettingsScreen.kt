@@ -1,6 +1,8 @@
 package com.focusshield.app.ui.settings
 
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -13,24 +15,19 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.focusshield.app.AppContainer
 import com.focusshield.app.core.extensions.ExtensionRegistry
 import com.focusshield.app.core.permissions.PermissionHelper
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun SettingsScreen(
@@ -39,9 +36,56 @@ fun SettingsScreen(
     onOpenStrictMode: () -> Unit
 ) {
     val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
-    var importJson by remember { mutableStateOf("") }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        if (PermissionHelper.hasUsageStatsPermission(context)) {
+                            container.usageMonitor.syncRecentHistoryToDatabase(container.repository)
+                        }
+                        val json = container.repository.exportFullArchiveJson(
+                            container.takeBreakStore,
+                            container.quickActionsStore
+                        )
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(json.toByteArray(Charsets.UTF_8))
+                        }
+                    }
+                    Toast.makeText(context, "Full archive exported!", Toast.LENGTH_SHORT).show()
+                } catch (e: Exception) {
+                    Toast.makeText(context, "Export failed: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                try {
+                    val count = withContext(Dispatchers.IO) {
+                        val json = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                            ?: error("Cannot read file")
+                        container.repository.importFullArchiveJson(
+                            json,
+                            container.takeBreakStore,
+                            container.quickActionsStore
+                        )
+                    }
+                    Toast.makeText(context, "Archive restored ($count profiles + full history)!", Toast.LENGTH_LONG).show()
+                } catch (e: Exception) {
+                    Toast.makeText(context, "Import failed: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -66,7 +110,7 @@ fun SettingsScreen(
                     Text("Permissions & Battery Health")
                 }
                 OutlinedButton(onClick = onOpenStrictMode, modifier = Modifier.fillMaxWidth()) {
-                    Text("Strict Mode Settings")
+                    Text("Strictness Level")
                 }
                 OutlinedButton(
                     onClick = { context.startActivity(PermissionHelper.deviceAdminIntent(context)) },
@@ -82,42 +126,23 @@ fun SettingsScreen(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Offline JSON Backup", fontWeight = FontWeight.SemiBold)
-                Button(
-                    onClick = {
-                        scope.launch {
-                            val json = container.repository.exportProfilesJson()
-                            clipboard.setText(AnnotatedString(json))
-                            Toast.makeText(context, "Profiles JSON copied to clipboard", Toast.LENGTH_SHORT).show()
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Export Profiles to Clipboard")
-                }
-                OutlinedTextField(
-                    value = importJson,
-                    onValueChange = { importJson = it },
-                    label = { Text("Paste JSON to Restore") },
-                    maxLines = 4,
-                    modifier = Modifier.fillMaxWidth()
+                Text("Full Permanent Archive (JSON)", fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Exports every profile, rule, Quick Action, daily usage log, app session, and screen lock/unlock event since Day 1 — never pruned.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                OutlinedButton(
-                    onClick = {
-                        scope.launch {
-                            try {
-                                val count = container.repository.importProfilesJson(importJson)
-                                Toast.makeText(context, "Imported $count profiles", Toast.LENGTH_SHORT).show()
-                                importJson = ""
-                            } catch (e: Exception) {
-                                Toast.makeText(context, "Invalid JSON: ${e.message}", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    },
-                    enabled = importJson.isNotBlank(),
+                Button(
+                    onClick = { exportLauncher.launch("focusshield_full_archive.json") },
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Import Profiles")
+                    Text("Export Full Archive (.json)")
+                }
+                OutlinedButton(
+                    onClick = { importLauncher.launch(arrayOf("application/json", "*/*")) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Restore from Archive (.json)")
                 }
             }
         }

@@ -98,3 +98,28 @@ data class UsageLogEntity(
     val launchCount: Int = 0,
     val blockedAttempts: Int = 0
 )
+
+@Entity(
+    tableName = "usage_sessions",
+    indices = [Index(value = ["packageName", "startMs"], unique = true)]
+)
+data class UsageSessionEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val packageName: String,
+    val appName: String,
+    val dateIso: String,
+    val startMs: Long,
+    val endMs: Long
+)
+
+@Entity(
+    tableName = "screen_events",
+    indices = [Index(value = ["isLocked", "timestampMs"], unique = true)]
+)
+data class ScreenEventEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val isLocked: Boolean,
+    val dateIso: String,
+    val timestampMs: Long,
+    val sincePreviousMs: Long
+)
