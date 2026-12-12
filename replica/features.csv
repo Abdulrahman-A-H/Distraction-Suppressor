@@ -18,7 +18,7 @@ Modular Feature-Plugin architecture for personal extensions,architecture,should,
 Strict Alarm (puzzle/challenge to dismiss),alarms,should,yes,no,Phase 2 optional module
 Focus Sounds (ambient noise player),focus,should,yes,no,Phase 2 optional module
 Location-based blocking (Geofencing),blocker,could,yes,no,Phase 2 optional module
-Adult content / keyword filter,blocker,could,yes,no,Phase 2 optional module
+Adult content / keyword filter,blocker,could,yes,yes,Offline AdultContentFilter + Quick Actions Keywords Blocker
 Dark/AMOLED minimal theme,ui,could,yes,yes,Clean Material 3 dark UI
 Stay Focused branding & subscription paywall,branding,skip,yes,skip,Personal clean-room build; no ads/subscriptions
 Cloud sync & user accounts,backend,skip,yes,skip,100% local privacy-first personal app

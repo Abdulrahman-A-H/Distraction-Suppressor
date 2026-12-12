@@ -7,6 +7,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.focusshield.app.FocusShieldApp
 import com.focusshield.app.core.data.EssentialPackages
+import com.focusshield.app.core.data.QuickActionsState
 import com.focusshield.app.core.extensions.ExtensionRegistry
 import com.focusshield.app.core.model.TargetType
 import com.focusshield.app.ui.takebreak.TakeBreakLockActivity
@@ -24,14 +25,7 @@ class BlockerAccessibilityService : AccessibilityService() {
     private var lastShortsBackTimestampMs: Long = 0L
     private var lastTakeBreakLaunchMs: Long = 0L
 
-    private val browserPackages = setOf(
-        "com.android.chrome",
-        "com.sec.android.app.sbrowser",
-        "org.mozilla.firefox",
-        "com.brave.browser",
-        "com.microsoft.emmx",
-        "com.opera.browser"
-    )
+    private val browserPackages = RuleEvaluator.BROWSER_PACKAGES
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -92,8 +86,9 @@ class BlockerAccessibilityService : AccessibilityService() {
             }
 
             val profiles = appContainer.repository.getEnabledProfiles()
+            val quickState = appContainer.quickActionsStore.getSnapshot()
 
-            // 2. App-level & Extension-level foreground checks on window switch
+            // 3. App-level & Extension-level foreground checks on window switch
             if (isWindowSwitch) {
                 val isNewLaunch = pkg != lastPackage
                 lastPackage = pkg
@@ -102,6 +97,15 @@ class BlockerAccessibilityService : AccessibilityService() {
                     appContainer.repository.recordAppLaunch(pkg)
                 } else {
                     appContainer.repository.getTodayLaunchCount(pkg)
+                }
+
+                // Quick Actions App Block
+                val quickAppDecision = RuleEvaluator.evaluateQuickAppBlock(pkg, quickState)
+                if (quickAppDecision.shouldBlock) {
+                    appContainer.repository.recordBlockedAttempt(pkg)
+                    val appName = appContainer.usageMonitor.resolveAppName(pkg)
+                    overlayManager.show("Blocked: $appName", quickAppDecision.reason)
+                    return@launch
                 }
 
                 // Custom personal extensions hook
@@ -129,24 +133,23 @@ class BlockerAccessibilityService : AccessibilityService() {
                 }
             }
 
-            // 3. In-app Shorts / Reels Blocker
+            // 4. In-app Shorts / Reels / WA Status Blocker
             val rootNode = rootInActiveWindow ?: return@launch
-            if (checkAndBlockShortForm(pkg, rootNode, profiles)) {
+            if (checkAndBlockShortForm(pkg, rootNode, profiles, quickState)) {
                 appContainer.repository.recordBlockedAttempt(pkg)
                 return@launch
             }
 
-            // 4. Browser URL & Browser Shorts/Reels Blocker
+            // 5. Browser URL, Keywords, Adult Content & Browser Shorts/Reels Blocker
             if (pkg in browserPackages) {
                 val urlText = extractBrowserUrl(rootNode)
                 if (!urlText.isNullOrBlank()) {
-                    val shortFormDecision = RuleEvaluator.findMatchingShortFormBrowserUrl(urlText, profiles)
+                    val shortFormDecision = RuleEvaluator.findMatchingShortFormBrowserUrl(urlText, profiles, quickState)
                     if (shortFormDecision.shouldBlock) {
                         val now = System.currentTimeMillis()
                         if (now - lastShortsBackTimestampMs > 1_000L) {
                             lastShortsBackTimestampMs = now
                             appContainer.repository.recordBlockedAttempt(pkg)
-                            // Exit the site completely by opening a blank tab in the browser
                             runCatching {
                                 startActivity(
                                     Intent(Intent.ACTION_VIEW, Uri.parse("about:blank")).apply {
@@ -158,6 +161,13 @@ class BlockerAccessibilityService : AccessibilityService() {
                                 performGlobalAction(GLOBAL_ACTION_BACK)
                             }
                         }
+                        return@launch
+                    }
+
+                    val quickUrlDecision = RuleEvaluator.evaluateQuickUrlBlock(urlText, quickState)
+                    if (quickUrlDecision.shouldBlock) {
+                        appContainer.repository.recordBlockedAttempt(pkg)
+                        overlayManager.show("Blocked", quickUrlDecision.reason)
                         return@launch
                     }
 
@@ -174,29 +184,30 @@ class BlockerAccessibilityService : AccessibilityService() {
     private fun checkAndBlockShortForm(
         pkg: String,
         root: AccessibilityNodeInfo,
-        profiles: List<com.focusshield.app.core.model.ProfileWithTargets>
+        profiles: List<com.focusshield.app.core.model.ProfileWithTargets>,
+        quick: QuickActionsState
     ): Boolean {
         val now = System.currentTimeMillis()
         if (now - lastShortsBackTimestampMs < 900L) return false
 
         val hit = when (pkg) {
             "com.google.android.youtube" ->
-                RuleEvaluator.isShortFormTargetEnabled(TargetType.YOUTUBE_SHORTS, profiles) &&
+                RuleEvaluator.isShortFormTargetEnabled(TargetType.YOUTUBE_SHORTS, profiles, quick) &&
                     hasAnyViewId(root, listOf("reel_recycler", "reel_watch_fragment_root", "shorts_player"))
 
             "com.instagram.android" ->
-                RuleEvaluator.isShortFormTargetEnabled(TargetType.IG_REELS, profiles) &&
+                RuleEvaluator.isShortFormTargetEnabled(TargetType.IG_REELS, profiles, quick) &&
                     hasAnyViewId(root, listOf("clips_viewer_view_pager", "reel_viewer_root"))
 
             "com.facebook.katana" ->
-                RuleEvaluator.isShortFormTargetEnabled(TargetType.FB_REELS, profiles) &&
+                RuleEvaluator.isShortFormTargetEnabled(TargetType.FB_REELS, profiles, quick) &&
                     hasAnyViewId(root, listOf("reels_viewer", "fb_reels_container"))
 
             "com.zhiliaoapp.musically", "com.ss.android.ugc.trill" ->
-                RuleEvaluator.isShortFormTargetEnabled(TargetType.TIKTOK, profiles)
+                RuleEvaluator.isShortFormTargetEnabled(TargetType.TIKTOK, profiles, quick)
 
             "com.whatsapp", "com.whatsapp.w4b" ->
-                RuleEvaluator.isShortFormTargetEnabled(TargetType.WHATSAPP_STATUS, profiles) &&
+                RuleEvaluator.isShortFormTargetEnabled(TargetType.WHATSAPP_STATUS, profiles, quick) &&
                     isWhatsAppUpdatesOrStatusOpen(root)
 
             else -> false

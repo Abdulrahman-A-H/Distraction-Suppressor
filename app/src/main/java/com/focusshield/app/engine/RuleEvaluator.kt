@@ -1,5 +1,7 @@
 package com.focusshield.app.engine
 
+import com.focusshield.app.core.data.AdultContentFilter
+import com.focusshield.app.core.data.QuickActionsState
 import com.focusshield.app.core.model.ProfileWithTargets
 import com.focusshield.app.core.model.RuleType
 import com.focusshield.app.core.model.TargetType
@@ -12,6 +14,49 @@ data class BlockDecision(
 )
 
 object RuleEvaluator {
+
+    val BROWSER_PACKAGES = setOf(
+        "com.android.chrome",
+        "com.sec.android.app.sbrowser",
+        "org.mozilla.firefox",
+        "com.brave.browser",
+        "com.microsoft.emmx",
+        "com.opera.browser"
+    )
+
+    fun evaluateQuickAppBlock(packageName: String, quick: QuickActionsState): BlockDecision {
+        return if (packageName in quick.quickBlockedApps) {
+            BlockDecision(shouldBlock = true, profileName = "Quick Block", reason = "Blocked via Quick Actions")
+        } else {
+            BlockDecision(shouldBlock = false)
+        }
+    }
+
+    fun evaluateQuickUrlBlock(urlOrQuery: String, quick: QuickActionsState): BlockDecision {
+        val normalized = urlOrQuery.lowercase()
+        val matchedSite = quick.quickBlockedSites.firstOrNull {
+            it.isNotBlank() && normalized.contains(it.trim().lowercase())
+        }
+        if (matchedSite != null) {
+            return BlockDecision(shouldBlock = true, reason = "Blocked site ($matchedSite) via Quick Actions")
+        }
+        if (quick.keywordsEnabled) {
+            val matchedKeyword = quick.blockedKeywords.firstOrNull {
+                it.isNotBlank() && normalized.contains(it.trim().lowercase())
+            }
+            if (matchedKeyword != null) {
+                return BlockDecision(shouldBlock = true, reason = "Blocked keyword \"$matchedKeyword\"")
+            }
+        }
+        if (quick.adultContentEnabled && AdultContentFilter.matchesAdultContent(normalized)) {
+            return BlockDecision(shouldBlock = true, reason = "Adult Content Blocker active")
+        }
+        return BlockDecision(shouldBlock = false)
+    }
+
+    fun isQuickShortFormEnabled(targetType: TargetType, quick: QuickActionsState): Boolean {
+        return quick.reelsShortsEnabled && targetType in quick.enabledShortFormTargets
+    }
 
     fun evaluateAppBlock(
         packageName: String,
@@ -64,8 +109,10 @@ object RuleEvaluator {
     fun isShortFormTargetEnabled(
         targetType: TargetType,
         profiles: List<ProfileWithTargets>,
+        quick: QuickActionsState = QuickActionsState(),
         nowCalendar: Calendar = Calendar.getInstance()
     ): Boolean {
+        if (isQuickShortFormEnabled(targetType, quick)) return true
         return profiles.any { item ->
             val p = item.profile
             if (!p.isEnabled) return@any false
@@ -82,6 +129,7 @@ object RuleEvaluator {
     fun findMatchingShortFormBrowserUrl(
         urlText: String,
         profiles: List<ProfileWithTargets>,
+        quick: QuickActionsState = QuickActionsState(),
         nowCalendar: Calendar = Calendar.getInstance()
     ): BlockDecision {
         val normalized = urlText.lowercase()
@@ -91,10 +139,10 @@ object RuleEvaluator {
         val isTikTok = normalized.contains("tiktok.com/")
 
         val matchedType = when {
-            isYtShorts && isShortFormTargetEnabled(TargetType.YOUTUBE_SHORTS, profiles, nowCalendar) -> "YouTube Shorts"
-            isFbReels && isShortFormTargetEnabled(TargetType.FB_REELS, profiles, nowCalendar) -> "Facebook Reels"
-            isIgReels && isShortFormTargetEnabled(TargetType.IG_REELS, profiles, nowCalendar) -> "Instagram Reels"
-            isTikTok && isShortFormTargetEnabled(TargetType.TIKTOK, profiles, nowCalendar) -> "TikTok"
+            isYtShorts && isShortFormTargetEnabled(TargetType.YOUTUBE_SHORTS, profiles, quick, nowCalendar) -> "YouTube Shorts"
+            isFbReels && isShortFormTargetEnabled(TargetType.FB_REELS, profiles, quick, nowCalendar) -> "Facebook Reels"
+            isIgReels && isShortFormTargetEnabled(TargetType.IG_REELS, profiles, quick, nowCalendar) -> "Instagram Reels"
+            isTikTok && isShortFormTargetEnabled(TargetType.TIKTOK, profiles, quick, nowCalendar) -> "TikTok"
             else -> null
         }
 

@@ -25,6 +25,14 @@ data class UsageSession(
     val durationMs: Long get() = (endMs - startMs).coerceAtLeast(0L)
 }
 
+data class DashboardAnalytics(
+    val todayScreenTimeMs: Long = 0L,
+    val screenTimeDeltaPercent: Int = 0,
+    val todayAppLaunches: Int = 0,
+    val launchesDelta: Int = 0,
+    val todayBrowsingTimeMs: Long = 0L
+)
+
 class UsageMonitor(private val context: Context) {
 
     private val usageStatsManager =
@@ -103,6 +111,66 @@ class UsageMonitor(private val context: Context) {
                 )
             }
             .sortedByDescending { it.foregroundTimeMs }
+    }
+
+    fun getDashboardAnalytics(browserPackages: Set<String>): DashboardAnalytics {
+        val todayStart = startOfTodayMs()
+        val now = System.currentTimeMillis()
+        val yesterdayStart = todayStart - 24 * 60 * 60_000L
+
+        val todayStats = computeWindowStats(todayStart, now, browserPackages)
+        val yesterdayStats = computeWindowStats(yesterdayStart, todayStart, browserPackages)
+
+        val deltaPct = if (yesterdayStats.totalMs > 0L) {
+            (((todayStats.totalMs - yesterdayStats.totalMs).toDouble() / yesterdayStats.totalMs) * 100).toInt()
+        } else 0
+
+        return DashboardAnalytics(
+            todayScreenTimeMs = todayStats.totalMs,
+            screenTimeDeltaPercent = deltaPct,
+            todayAppLaunches = todayStats.launches,
+            launchesDelta = todayStats.launches - yesterdayStats.launches,
+            todayBrowsingTimeMs = todayStats.browsingMs
+        )
+    }
+
+    private data class WindowStats(val totalMs: Long, val launches: Int, val browsingMs: Long)
+
+    private fun computeWindowStats(
+        startMs: Long,
+        endMs: Long,
+        browserPackages: Set<String>
+    ): WindowStats {
+        val events = usageStatsManager.queryEvents(startMs, endMs) ?: return WindowStats(0L, 0, 0L)
+        val event = UsageEvents.Event()
+        val activeStartByPkg = mutableMapOf<String, Long>()
+        var totalMs = 0L
+        var browsingMs = 0L
+        var launches = 0
+
+        while (events.hasNextEvent()) {
+            events.getNextEvent(event)
+            val pkg = event.packageName ?: continue
+            if (pkg == context.packageName) continue
+            when (event.eventType) {
+                UsageEvents.Event.ACTIVITY_RESUMED -> {
+                    if (!activeStartByPkg.containsKey(pkg)) {
+                        activeStartByPkg[pkg] = event.timeStamp
+                        launches++
+                    }
+                }
+                UsageEvents.Event.ACTIVITY_PAUSED,
+                UsageEvents.Event.ACTIVITY_STOPPED -> {
+                    val s = activeStartByPkg.remove(pkg)
+                    if (s != null && event.timeStamp >= s) {
+                        val dur = event.timeStamp - s
+                        totalMs += dur
+                        if (pkg in browserPackages) browsingMs += dur
+                    }
+                }
+            }
+        }
+        return WindowStats(totalMs = totalMs, launches = launches, browsingMs = browsingMs)
     }
 
     fun getTodayAppSessions(packageName: String): List<UsageSession> {

@@ -3,6 +3,7 @@ package com.focusshield.app
 import android.app.Application
 import com.focusshield.app.core.data.BlockRepository
 import com.focusshield.app.core.data.FocusDatabase
+import com.focusshield.app.core.data.QuickActionsStore
 import com.focusshield.app.core.data.TakeBreakStore
 import com.focusshield.app.engine.UsageMonitor
 import kotlinx.coroutines.CoroutineScope
@@ -71,6 +72,7 @@ class AppContainer(application: Application) {
     val database: FocusDatabase = FocusDatabase.getInstance(application)
     val repository: BlockRepository = BlockRepository(database)
     val takeBreakStore: TakeBreakStore = TakeBreakStore(application)
+    val quickActionsStore: QuickActionsStore = QuickActionsStore(application)
     val usageMonitor: UsageMonitor = UsageMonitor(application)
     val focusTimer: FocusTimerController = FocusTimerController(repository)
 }
