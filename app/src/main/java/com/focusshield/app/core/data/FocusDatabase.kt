@@ -132,6 +132,12 @@ interface UsageHistoryDao {
 
     @Query("SELECT * FROM screen_events ORDER BY timestampMs ASC")
     suspend fun getAllScreenEvents(): List<ScreenEventEntity>
+
+    @Query("SELECT * FROM usage_sessions WHERE dateIso = :dateIso ORDER BY startMs ASC")
+    suspend fun getSessionsForDate(dateIso: String): List<UsageSessionEntity>
+
+    @Query("SELECT * FROM screen_events WHERE dateIso = :dateIso ORDER BY timestampMs ASC")
+    suspend fun getScreenEventsForDate(dateIso: String): List<ScreenEventEntity>
 }
 
 @Database(

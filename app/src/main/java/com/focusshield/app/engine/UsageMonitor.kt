@@ -21,7 +21,8 @@ data class InstalledAppInfo(
 data class AppUsageSummary(
     val packageName: String,
     val appName: String,
-    val foregroundTimeMs: Long
+    val foregroundTimeMs: Long,
+    val launchCount: Int = 0
 )
 
 data class UsageSession(
@@ -81,6 +82,97 @@ class UsageMonitor(private val context: Context) {
             }
             .sortedBy { it.appName.lowercase() }
             .toList()
+    }
+
+    suspend fun getBreakdownForDate(dateIso: String, repository: BlockRepository): List<AppUsageSummary> {
+        val todayIso = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        if (dateIso == todayIso) {
+            return getTodayUsageBreakdownWithLaunches()
+        }
+        val stored = repository.getSessionsForDate(dateIso)
+        return stored
+            .groupBy { it.packageName }
+            .map { (pkg, list) ->
+                AppUsageSummary(
+                    packageName = pkg,
+                    appName = list.firstOrNull()?.appName ?: resolveAppName(pkg),
+                    foregroundTimeMs = list.sumOf { (it.endMs - it.startMs).coerceAtLeast(0L) },
+                    launchCount = list.size
+                )
+            }
+            .filter { it.foregroundTimeMs >= 1_000L }
+            .sortedByDescending { it.foregroundTimeMs }
+    }
+
+    suspend fun getGlobalTimelineForDate(dateIso: String, repository: BlockRepository): List<GlobalTimelineItem> {
+        val todayIso = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        if (dateIso == todayIso) {
+            return getTodayGlobalTimeline()
+        }
+        val sessions = repository.getSessionsForDate(dateIso).map {
+            GlobalTimelineItem.AppUsage(
+                packageName = it.packageName,
+                appName = it.appName,
+                timestampMs = it.startMs,
+                durationMs = (it.endMs - it.startMs).coerceAtLeast(0L)
+            )
+        }
+        val screens = repository.getScreenEventsForDate(dateIso).map {
+            GlobalTimelineItem.ScreenState(
+                isLocked = it.isLocked,
+                timestampMs = it.timestampMs,
+                sincePreviousMs = it.sincePreviousMs
+            )
+        }
+        return (sessions + screens).sortedByDescending { it.timestampMs }
+    }
+
+    private fun getTodayUsageBreakdownWithLaunches(): List<AppUsageSummary> {
+        val startOfDay = startOfTodayMs()
+        val now = System.currentTimeMillis()
+        val events = usageStatsManager.queryEvents(startOfDay, now) ?: return emptyList()
+        val event = UsageEvents.Event()
+
+        val activeStartByPkg = mutableMapOf<String, Long>()
+        val totalMsByPkg = mutableMapOf<String, Long>()
+        val launchesByPkg = mutableMapOf<String, Int>()
+
+        while (events.hasNextEvent()) {
+            events.getNextEvent(event)
+            val pkg = event.packageName ?: continue
+            if (pkg == context.packageName) continue
+            when (event.eventType) {
+                UsageEvents.Event.ACTIVITY_RESUMED -> {
+                    if (!activeStartByPkg.containsKey(pkg)) {
+                        activeStartByPkg[pkg] = event.timeStamp
+                        launchesByPkg[pkg] = (launchesByPkg[pkg] ?: 0) + 1
+                    }
+                }
+                UsageEvents.Event.ACTIVITY_PAUSED,
+                UsageEvents.Event.ACTIVITY_STOPPED -> {
+                    val start = activeStartByPkg.remove(pkg)
+                    if (start != null && event.timeStamp >= start) {
+                        totalMsByPkg[pkg] = (totalMsByPkg[pkg] ?: 0L) + (event.timeStamp - start)
+                    }
+                }
+            }
+        }
+        for ((pkg, start) in activeStartByPkg) {
+            if (now > start) {
+                totalMsByPkg[pkg] = (totalMsByPkg[pkg] ?: 0L) + (now - start)
+            }
+        }
+        return totalMsByPkg
+            .filter { (_, ms) -> ms >= 1_000L }
+            .map { (pkg, ms) ->
+                AppUsageSummary(
+                    packageName = pkg,
+                    appName = resolveAppName(pkg),
+                    foregroundTimeMs = ms,
+                    launchCount = launchesByPkg[pkg] ?: 1
+                )
+            }
+            .sortedByDescending { it.foregroundTimeMs }
     }
 
     fun getTodayAppUsageMs(packageName: String): Long {

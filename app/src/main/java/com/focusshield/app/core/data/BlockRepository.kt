@@ -86,6 +86,12 @@ class BlockRepository(private val db: FocusDatabase) {
         if (screenEvents.isNotEmpty()) usageHistoryDao.insertScreenEvents(screenEvents)
     }
 
+    suspend fun getSessionsForDate(dateIso: String): List<UsageSessionEntity> =
+        usageHistoryDao.getSessionsForDate(dateIso)
+
+    suspend fun getScreenEventsForDate(dateIso: String): List<ScreenEventEntity> =
+        usageHistoryDao.getScreenEventsForDate(dateIso)
+
     /** Export EVERY atom of data since day 1 (profiles, settings, strict lock, take a break, quick actions, daily logs, all sessions, all screen events). */
     suspend fun exportFullArchiveJson(
         takeBreakStore: TakeBreakStore,
