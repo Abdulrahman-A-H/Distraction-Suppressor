@@ -8,13 +8,16 @@ import android.view.accessibility.AccessibilityNodeInfo
 import com.focusshield.app.FocusShieldApp
 import com.focusshield.app.core.data.EssentialPackages
 import com.focusshield.app.core.data.QuickActionsState
+import com.focusshield.app.core.data.TakeBreakState
 import com.focusshield.app.core.extensions.ExtensionRegistry
+import com.focusshield.app.core.model.ProfileWithTargets
+import com.focusshield.app.core.model.StrictLockEntity
 import com.focusshield.app.core.model.TargetType
-import com.focusshield.app.ui.takebreak.TakeBreakLockActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -26,11 +29,31 @@ class BlockerAccessibilityService : AccessibilityService() {
     private var lastShortsBackTimestampMs: Long = 0L
     private var lastContentEventMs: Long = 0L
 
+    @Volatile private var cachedProfiles: List<ProfileWithTargets> = emptyList()
+    @Volatile private var cachedQuickState: QuickActionsState = QuickActionsState()
+    @Volatile private var cachedStrictState: StrictLockEntity = StrictLockEntity()
+    @Volatile private var cachedTakeBreakState: TakeBreakState = TakeBreakState()
+
     private val browserPackages = RuleEvaluator.BROWSER_PACKAGES
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         overlayManager = BlockOverlayManager(this)
+        val container = (application as FocusShieldApp).container
+        serviceScope.launch {
+            container.repository.observeProfiles().collectLatest { list ->
+                cachedProfiles = list.filter { it.profile.isEnabled }
+            }
+        }
+        serviceScope.launch {
+            container.quickActionsStore.stateFlow.collectLatest { cachedQuickState = it }
+        }
+        serviceScope.launch {
+            container.repository.observeStrictLock().collectLatest { cachedStrictState = it }
+        }
+        serviceScope.launch {
+            container.takeBreakStore.stateFlow.collectLatest { cachedTakeBreakState = it }
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -50,11 +73,11 @@ class BlockerAccessibilityService : AccessibilityService() {
         }
 
         serviceScope.launch {
-            val strictState = appContainer.repository.getStrictLock()
+            val strictState = cachedStrictState
             val strictActive = strictState.isActive &&
                 (strictState.lockedUntilEpochMs == 0L || System.currentTimeMillis() < strictState.lockedUntilEpochMs)
 
-            val takeBreakState = appContainer.takeBreakStore.getSnapshot()
+            val takeBreakState = cachedTakeBreakState
             val takeBreakActive = takeBreakState.isCurrentlyLocked()
 
             // 1. Strict Mode / Take a Break Settings Tamper Guard
@@ -72,13 +95,12 @@ class BlockerAccessibilityService : AccessibilityService() {
                 }
             }
 
-            // 2. Take a Break Global Phone Lock (pure Overlay shield, no fighting startActivity)
+            // 2. Take a Break Global Phone Lock (pure Overlay shield, zero DB latency)
             if (takeBreakActive) {
                 val activePkg = rootInActiveWindow?.packageName?.toString() ?: pkg
                 if (activePkg != packageName &&
                     !EssentialPackages.isAllowed(this@BlockerAccessibilityService, activePkg, takeBreakState.customWhitelist)
                 ) {
-                    appContainer.repository.recordBlockedAttempt(activePkg)
                     val allowedApps = EssentialPackages
                         .getAllowedLaunchablePackages(this@BlockerAccessibilityService, takeBreakState.customWhitelist)
                         .map { p -> p to appContainer.usageMonitor.resolveAppName(p) }
@@ -90,6 +112,7 @@ class BlockerAccessibilityService : AccessibilityService() {
                             allowedApps = allowedApps
                         )
                     }
+                    appContainer.repository.recordBlockedAttempt(activePkg)
                     return@launch
                 } else if (EssentialPackages.isAllowed(this@BlockerAccessibilityService, activePkg, takeBreakState.customWhitelist) &&
                     activePkg != "com.android.systemui"
@@ -104,58 +127,75 @@ class BlockerAccessibilityService : AccessibilityService() {
                 }
             }
 
-            val profiles = appContainer.repository.getEnabledProfiles()
-            val quickState = appContainer.quickActionsStore.getSnapshot()
+            val profiles = cachedProfiles
+            val quickState = cachedQuickState
 
-            // 3. App-level & Extension-level foreground checks on window switch
+            // 3. Instant App-level foreground checks on window switch (< 50ms, no heavy UsageEvents scan unless needed)
             if (isWindowSwitch) {
                 val isNewLaunch = pkg != lastPackage
                 lastPackage = pkg
 
-                val launchCount = if (isNewLaunch) {
-                    appContainer.repository.recordAppLaunch(pkg)
-                } else {
-                    appContainer.repository.getTodayLaunchCount(pkg)
-                }
-
-                // Quick Actions App Block
+                // 3a. Quick Actions App Block (instant in-memory)
                 val quickAppDecision = RuleEvaluator.evaluateQuickAppBlock(pkg, quickState)
                 if (quickAppDecision.shouldBlock) {
-                    appContainer.repository.recordBlockedAttempt(pkg)
                     val appName = appContainer.usageMonitor.resolveAppName(pkg)
                     withContext(Dispatchers.Main) {
                         overlayManager.show("Blocked: $appName", quickAppDecision.reason)
                     }
+                    appContainer.repository.recordBlockedAttempt(pkg)
                     return@launch
                 }
 
-                // Custom personal extensions hook
+                // 3b. ALWAYS & SCHEDULE Profile rules (instant in-memory)
+                val instantDecision = RuleEvaluator.evaluateInstantAppBlock(pkg, profiles)
+                if (instantDecision.shouldBlock) {
+                    val appName = appContainer.usageMonitor.resolveAppName(pkg)
+                    withContext(Dispatchers.Main) {
+                        overlayManager.show("Blocked: $appName", instantDecision.reason)
+                    }
+                    appContainer.repository.recordBlockedAttempt(pkg)
+                    return@launch
+                }
+
+                // 3c. Custom personal extensions hook
                 for (ext in ExtensionRegistry.extensions) {
                     val customReason = ext.onAppForeground(this@BlockerAccessibilityService, pkg)
                     if (customReason != null) {
-                        appContainer.repository.recordBlockedAttempt(pkg)
                         withContext(Dispatchers.Main) {
                             overlayManager.show("Blocked by ${ext.displayName}", customReason)
                         }
+                        appContainer.repository.recordBlockedAttempt(pkg)
                         return@launch
                     }
                 }
 
-                val usageMs = appContainer.usageMonitor.getTodayAppUsageMs(pkg)
-                val appDecision = RuleEvaluator.evaluateAppBlock(
-                    packageName = pkg,
-                    profiles = profiles,
-                    todayUsageMs = usageMs,
-                    todayLaunchCount = launchCount
-                )
-                if (appDecision.shouldBlock) {
-                    appContainer.repository.recordBlockedAttempt(pkg)
-                    val appName = appContainer.usageMonitor.resolveAppName(pkg)
-                    withContext(Dispatchers.Main) {
-                        overlayManager.show("Blocked: $appName", appDecision.reason)
+                // 3d. Usage-dependent rules (DAILY_LIMIT / LAUNCH_COUNT) — only query UsageEvents if a rule actually needs it
+                if (RuleEvaluator.hasUsageDependentRule(pkg, profiles)) {
+                    val launchCount = if (isNewLaunch) {
+                        appContainer.repository.recordAppLaunch(pkg)
+                    } else {
+                        appContainer.repository.getTodayLaunchCount(pkg)
                     }
-                    return@launch
-                } else if (pkg != "com.android.systemui") {
+                    val usageMs = appContainer.usageMonitor.getTodayAppUsageMs(pkg)
+                    val appDecision = RuleEvaluator.evaluateAppBlock(
+                        packageName = pkg,
+                        profiles = profiles,
+                        todayUsageMs = usageMs,
+                        todayLaunchCount = launchCount
+                    )
+                    if (appDecision.shouldBlock) {
+                        val appName = appContainer.usageMonitor.resolveAppName(pkg)
+                        withContext(Dispatchers.Main) {
+                            overlayManager.show("Blocked: $appName", appDecision.reason)
+                        }
+                        appContainer.repository.recordBlockedAttempt(pkg)
+                        return@launch
+                    }
+                } else if (isNewLaunch) {
+                    appContainer.repository.recordAppLaunch(pkg)
+                }
+
+                if (pkg != "com.android.systemui") {
                     withContext(Dispatchers.Main) {
                         overlayManager.dismissStandardIfShowing()
                     }
@@ -165,6 +205,9 @@ class BlockerAccessibilityService : AccessibilityService() {
             // 4. In-app Shorts / Reels / WA Status Blocker
             val rootNode = rootInActiveWindow ?: return@launch
             if (checkAndBlockShortForm(pkg, rootNode, profiles, quickState)) {
+                withContext(Dispatchers.Main) {
+                    performGlobalAction(GLOBAL_ACTION_BACK)
+                }
                 appContainer.repository.recordBlockedAttempt(pkg)
                 return@launch
             }
@@ -250,24 +293,47 @@ class BlockerAccessibilityService : AccessibilityService() {
 
         if (hit) {
             lastShortsBackTimestampMs = now
-            performGlobalAction(GLOBAL_ACTION_BACK)
             return true
         }
         return false
     }
 
     private fun isWhatsAppUpdatesOrStatusOpen(root: AccessibilityNodeInfo): Boolean {
-        if (hasAnyViewId(root, listOf("statuses_fragment", "updates_fragment", "status_playback_activity", "my_status_container"))) {
+        if (hasAnyViewId(
+                root,
+                listOf(
+                    "statuses_fragment",
+                    "updates_fragment",
+                    "status_playback_activity",
+                    "my_status_container",
+                    "updates_tab",
+                    "status_rv",
+                    "channels_list"
+                )
+            )
+        ) {
             return true
         }
         val tabKeywords = listOf("Updates", "Status", "المستجدات", "الحالة")
         for (kw in tabKeywords) {
             val nodes = root.findAccessibilityNodeInfosByText(kw) ?: continue
-            if (nodes.any { it.isSelected }) {
+            if (nodes.any { node ->
+                    node.isSelected ||
+                        node.parent?.isSelected == true ||
+                        node.parent?.parent?.isSelected == true
+                }
+            ) {
                 return true
             }
         }
-        return false
+        // Fallback: WhatsApp Updates tab uniquely shows both "Channels" & "Status"/"My status" together
+        val hasChannels = !(root.findAccessibilityNodeInfosByText("Channels").isNullOrEmpty() &&
+            root.findAccessibilityNodeInfosByText("القنوات").isNullOrEmpty())
+        val hasMyStatus = !(root.findAccessibilityNodeInfosByText("My status").isNullOrEmpty() &&
+            root.findAccessibilityNodeInfosByText("حالتي").isNullOrEmpty() &&
+            root.findAccessibilityNodeInfosByText("Status").isNullOrEmpty() &&
+            root.findAccessibilityNodeInfosByText("الحالة").isNullOrEmpty())
+        return hasChannels && hasMyStatus
     }
 
     private fun hasAnyViewId(root: AccessibilityNodeInfo, viewIdFragments: List<String>): Boolean {

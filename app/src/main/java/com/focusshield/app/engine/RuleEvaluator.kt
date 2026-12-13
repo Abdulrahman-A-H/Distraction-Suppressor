@@ -58,6 +58,52 @@ object RuleEvaluator {
         return quick.reelsShortsEnabled && targetType in quick.enabledShortFormTargets
     }
 
+    /** Fast in-memory check for ALWAYS and SCHEDULE rules without hitting UsageStatsManager or Room. */
+    fun evaluateInstantAppBlock(
+        packageName: String,
+        profiles: List<ProfileWithTargets>,
+        nowCalendar: Calendar = Calendar.getInstance()
+    ): BlockDecision {
+        for (item in profiles) {
+            val profile = item.profile
+            if (!profile.isEnabled) continue
+            val matchesApp = item.targets.any {
+                it.targetType == TargetType.APP && it.packageName == packageName
+            }
+            if (!matchesApp) continue
+            when (profile.ruleType) {
+                RuleType.ALWAYS -> return BlockDecision(
+                    shouldBlock = true,
+                    profileName = profile.name,
+                    reason = "Always blocked by \"${profile.name}\""
+                )
+                RuleType.SCHEDULE -> if (isWithinSchedule(
+                        daysMask = profile.scheduleDaysMask,
+                        startMinute = profile.startMinute,
+                        endMinute = profile.endMinute,
+                        now = nowCalendar
+                    )
+                ) {
+                    return BlockDecision(
+                        shouldBlock = true,
+                        profileName = profile.name,
+                        reason = "Scheduled focus block active in \"${profile.name}\""
+                    )
+                }
+                else -> Unit
+            }
+        }
+        return BlockDecision(shouldBlock = false)
+    }
+
+    fun hasUsageDependentRule(packageName: String, profiles: List<ProfileWithTargets>): Boolean {
+        return profiles.any { item ->
+            item.profile.isEnabled &&
+                (item.profile.ruleType == RuleType.DAILY_LIMIT || item.profile.ruleType == RuleType.LAUNCH_COUNT) &&
+                item.targets.any { it.targetType == TargetType.APP && it.packageName == packageName }
+        }
+    }
+
     fun evaluateAppBlock(
         packageName: String,
         profiles: List<ProfileWithTargets>,

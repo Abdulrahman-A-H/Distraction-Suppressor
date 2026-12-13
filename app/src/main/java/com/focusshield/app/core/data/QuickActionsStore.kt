@@ -25,7 +25,8 @@ data class QuickActionsState(
         TargetType.YOUTUBE_SHORTS,
         TargetType.IG_REELS,
         TargetType.FB_REELS,
-        TargetType.TIKTOK
+        TargetType.TIKTOK,
+        TargetType.WHATSAPP_STATUS
     )
 )
 
@@ -45,7 +46,8 @@ class QuickActionsStore(private val context: Context) {
         TargetType.YOUTUBE_SHORTS.name,
         TargetType.IG_REELS.name,
         TargetType.FB_REELS.name,
-        TargetType.TIKTOK.name
+        TargetType.TIKTOK.name,
+        TargetType.WHATSAPP_STATUS.name
     )
 
     val stateFlow: Flow<QuickActionsState> = context.quickActionsDataStore.data.map { prefs ->
