@@ -16,14 +16,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class BlockerAccessibilityService : AccessibilityService() {
 
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private lateinit var overlayManager: BlockOverlayManager
     private var lastPackage: String = ""
     private var lastShortsBackTimestampMs: Long = 0L
-    private var lastTakeBreakLaunchMs: Long = 0L
+    private var lastContentEventMs: Long = 0L
 
     private val browserPackages = RuleEvaluator.BROWSER_PACKAGES
 
@@ -41,6 +42,13 @@ class BlockerAccessibilityService : AccessibilityService() {
         val isWindowSwitch = evt.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
             evt.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
 
+        // Throttle rapid TYPE_WINDOW_CONTENT_CHANGED events to keep 60/90Hz scrolling smooth
+        if (!isWindowSwitch) {
+            val now = System.currentTimeMillis()
+            if (now - lastContentEventMs < 280L) return
+            lastContentEventMs = now
+        }
+
         serviceScope.launch {
             val strictState = appContainer.repository.getStrictLock()
             val strictActive = strictState.isActive &&
@@ -53,16 +61,18 @@ class BlockerAccessibilityService : AccessibilityService() {
             if ((strictActive && strictState.blockSystemSettings || takeBreakActive) && pkg == "com.android.settings") {
                 val root = rootInActiveWindow
                 if (root != null && containsFocusShieldTamperText(root)) {
-                    overlayManager.show(
-                        title = if (takeBreakActive) "Take a Break Active" else "Strict Mode Active",
-                        reason = "Settings changes are locked until the timer ends."
-                    )
-                    performGlobalAction(GLOBAL_ACTION_BACK)
+                    withContext(Dispatchers.Main) {
+                        overlayManager.show(
+                            title = if (takeBreakActive) "Take a Break Active" else "Strict Mode Active",
+                            reason = "Settings changes are locked until the timer ends."
+                        )
+                        performGlobalAction(GLOBAL_ACTION_BACK)
+                    }
                     return@launch
                 }
             }
 
-            // 2. Take a Break Global Phone Lock (blocks Launcher & all non-whitelisted apps via guaranteed Overlay)
+            // 2. Take a Break Global Phone Lock (pure Overlay shield, no fighting startActivity)
             if (takeBreakActive) {
                 val activePkg = rootInActiveWindow?.packageName?.toString() ?: pkg
                 if (activePkg != packageName &&
@@ -74,34 +84,24 @@ class BlockerAccessibilityService : AccessibilityService() {
                         .map { p -> p to appContainer.usageMonitor.resolveAppName(p) }
                         .sortedBy { it.second.lowercase() }
 
-                    overlayManager.showTakeBreakShield(
-                        untilEpochMs = takeBreakState.untilEpochMs,
-                        allowedApps = allowedApps
-                    )
-
-                    val now = System.currentTimeMillis()
-                    if (now - lastTakeBreakLaunchMs > 800L) {
-                        lastTakeBreakLaunchMs = now
-                        runCatching {
-                            startActivity(
-                                Intent(this@BlockerAccessibilityService, TakeBreakLockActivity::class.java).apply {
-                                    addFlags(
-                                        Intent.FLAG_ACTIVITY_NEW_TASK or
-                                            Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                                            Intent.FLAG_ACTIVITY_CLEAR_TOP
-                                    )
-                                }
-                            )
-                        }
+                    withContext(Dispatchers.Main) {
+                        overlayManager.showTakeBreakShield(
+                            untilEpochMs = takeBreakState.untilEpochMs,
+                            allowedApps = allowedApps
+                        )
                     }
                     return@launch
                 } else if (EssentialPackages.isAllowed(this@BlockerAccessibilityService, activePkg, takeBreakState.customWhitelist) &&
                     activePkg != "com.android.systemui"
                 ) {
-                    overlayManager.dismissTakeBreakIfShowing()
+                    withContext(Dispatchers.Main) {
+                        overlayManager.dismissTakeBreakIfShowing()
+                    }
                 }
             } else {
-                overlayManager.dismissTakeBreakIfShowing()
+                withContext(Dispatchers.Main) {
+                    overlayManager.dismissTakeBreakIfShowing()
+                }
             }
 
             val profiles = appContainer.repository.getEnabledProfiles()
@@ -123,7 +123,9 @@ class BlockerAccessibilityService : AccessibilityService() {
                 if (quickAppDecision.shouldBlock) {
                     appContainer.repository.recordBlockedAttempt(pkg)
                     val appName = appContainer.usageMonitor.resolveAppName(pkg)
-                    overlayManager.show("Blocked: $appName", quickAppDecision.reason)
+                    withContext(Dispatchers.Main) {
+                        overlayManager.show("Blocked: $appName", quickAppDecision.reason)
+                    }
                     return@launch
                 }
 
@@ -132,7 +134,9 @@ class BlockerAccessibilityService : AccessibilityService() {
                     val customReason = ext.onAppForeground(this@BlockerAccessibilityService, pkg)
                     if (customReason != null) {
                         appContainer.repository.recordBlockedAttempt(pkg)
-                        overlayManager.show("Blocked by ${ext.displayName}", customReason)
+                        withContext(Dispatchers.Main) {
+                            overlayManager.show("Blocked by ${ext.displayName}", customReason)
+                        }
                         return@launch
                     }
                 }
@@ -147,8 +151,14 @@ class BlockerAccessibilityService : AccessibilityService() {
                 if (appDecision.shouldBlock) {
                     appContainer.repository.recordBlockedAttempt(pkg)
                     val appName = appContainer.usageMonitor.resolveAppName(pkg)
-                    overlayManager.show("Blocked: $appName", appDecision.reason)
+                    withContext(Dispatchers.Main) {
+                        overlayManager.show("Blocked: $appName", appDecision.reason)
+                    }
                     return@launch
+                } else if (pkg != "com.android.systemui") {
+                    withContext(Dispatchers.Main) {
+                        overlayManager.dismissStandardIfShowing()
+                    }
                 }
             }
 
@@ -169,15 +179,17 @@ class BlockerAccessibilityService : AccessibilityService() {
                         if (now - lastShortsBackTimestampMs > 1_000L) {
                             lastShortsBackTimestampMs = now
                             appContainer.repository.recordBlockedAttempt(pkg)
-                            runCatching {
-                                startActivity(
-                                    Intent(Intent.ACTION_VIEW, Uri.parse("about:blank")).apply {
-                                        setPackage(pkg)
-                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    }
-                                )
-                            }.onFailure {
-                                performGlobalAction(GLOBAL_ACTION_BACK)
+                            withContext(Dispatchers.Main) {
+                                runCatching {
+                                    startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse("about:blank")).apply {
+                                            setPackage(pkg)
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                    )
+                                }.onFailure {
+                                    performGlobalAction(GLOBAL_ACTION_BACK)
+                                }
                             }
                         }
                         return@launch
@@ -186,14 +198,18 @@ class BlockerAccessibilityService : AccessibilityService() {
                     val quickUrlDecision = RuleEvaluator.evaluateQuickUrlBlock(urlText, quickState)
                     if (quickUrlDecision.shouldBlock) {
                         appContainer.repository.recordBlockedAttempt(pkg)
-                        overlayManager.show("Blocked", quickUrlDecision.reason)
+                        withContext(Dispatchers.Main) {
+                            overlayManager.show("Blocked", quickUrlDecision.reason)
+                        }
                         return@launch
                     }
 
                     val urlDecision = RuleEvaluator.findMatchingBlockedUrl(urlText, profiles)
                     if (urlDecision.shouldBlock) {
                         appContainer.repository.recordBlockedAttempt(pkg)
-                        overlayManager.show("Website Blocked", urlDecision.reason)
+                        withContext(Dispatchers.Main) {
+                            overlayManager.show("Website Blocked", urlDecision.reason)
+                        }
                     }
                 }
             }

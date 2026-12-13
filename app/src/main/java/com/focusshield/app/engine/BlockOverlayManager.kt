@@ -23,8 +23,19 @@ class BlockOverlayManager(private val context: Context) {
     private var isShowingTakeBreak: Boolean = false
     private var activeTimer: CountDownTimer? = null
 
+    private var headlineView: TextView? = null
+    private var subtitleView: TextView? = null
+
     fun show(title: String, reason: String) {
         if (!Settings.canDrawOverlays(context)) return
+
+        // Update existing standard overlay in-place to completely eliminate flicker
+        if (!isShowingTakeBreak && overlayView != null && headlineView != null && subtitleView != null) {
+            if (headlineView?.text?.toString() != title) headlineView?.text = title
+            if (subtitleView?.text?.toString() != reason) subtitleView?.text = reason
+            return
+        }
+
         dismiss()
 
         val container = LinearLayout(context).apply {
@@ -51,6 +62,7 @@ class BlockOverlayManager(private val context: Context) {
             gravity = Gravity.CENTER
             setPadding(0, 28, 0, 16)
         }
+        headlineView = headline
 
         val subtitle = TextView(context).apply {
             text = reason
@@ -59,6 +71,7 @@ class BlockOverlayManager(private val context: Context) {
             gravity = Gravity.CENTER
             setPadding(0, 0, 0, 48)
         }
+        subtitleView = subtitle
 
         val closeBtn = Button(context).apply {
             text = "Back to Focus"
@@ -223,6 +236,12 @@ class BlockOverlayManager(private val context: Context) {
         }
     }
 
+    fun dismissStandardIfShowing() {
+        if (!isShowingTakeBreak && overlayView != null) {
+            dismiss()
+        }
+    }
+
     private fun attachOverlay(view: View, takeBreak: Boolean) {
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -247,6 +266,8 @@ class BlockOverlayManager(private val context: Context) {
     fun dismiss() {
         activeTimer?.cancel()
         activeTimer = null
+        headlineView = null
+        subtitleView = null
         val view = overlayView
         isShowingTakeBreak = false
         overlayView = null
