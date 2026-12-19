@@ -11,10 +11,13 @@ import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.GridLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.graphics.drawable.GradientDrawable
+import android.text.TextUtils
 
 class BlockOverlayManager(private val context: Context) {
 
@@ -142,30 +145,31 @@ class BlockOverlayManager(private val context: Context) {
         }
 
         val sectionLabel = TextView(context).apply {
-            text = "ALLOWED APPS"
-            textSize = 12f
-            letterSpacing = 0.12f
-            setTextColor(Color.parseColor("#CBD5E1"))
+            text = "App Whitelist"
+            textSize = 15f
+            setTextColor(Color.WHITE)
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(0, 8, 0, 16)
+            setPadding(0, 8, 0, 20)
         }
 
-        val listContainer = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
+        val gridContainer = GridLayout(context).apply {
+            columnCount = 4
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
         }
 
         val pm = context.packageManager
         for ((pkg, appName) in allowedApps) {
-            val row = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setBackgroundColor(Color.parseColor("#1E293B"))
-                setPadding(28, 22, 28, 22)
-                val lp = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { setMargins(0, 0, 0, 18) }
-                layoutParams = lp
+            val cell = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                setPadding(8, 12, 8, 20)
+                layoutParams = GridLayout.LayoutParams().apply {
+                    width = 0
+                    columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
+                }
                 setOnClickListener {
                     val launchIntent = pm.getLaunchIntentForPackage(pkg)
                     if (launchIntent != null) {
@@ -176,25 +180,37 @@ class BlockOverlayManager(private val context: Context) {
                 }
             }
 
+            val iconBox = LinearLayout(context).apply {
+                gravity = Gravity.CENTER
+                val bg = GradientDrawable().apply {
+                    setColor(Color.parseColor("#1E293B"))
+                    cornerRadius = 32f
+                }
+                background = bg
+                layoutParams = LinearLayout.LayoutParams(132, 132)
+            }
+
             runCatching { pm.getApplicationIcon(pkg) }.getOrNull()?.let { iconDrawable ->
                 val iconView = ImageView(context).apply {
                     setImageDrawable(iconDrawable)
-                    val iconLp = LinearLayout.LayoutParams(72, 72).apply {
-                        setMargins(0, 0, 28, 0)
-                    }
-                    layoutParams = iconLp
+                    layoutParams = LinearLayout.LayoutParams(84, 84)
                 }
-                row.addView(iconView)
+                iconBox.addView(iconView)
             }
 
             val label = TextView(context).apply {
                 text = appName
-                textSize = 16f
-                setTextColor(Color.WHITE)
-                typeface = Typeface.DEFAULT_BOLD
+                textSize = 11f
+                setTextColor(Color.parseColor("#CBD5E1"))
+                gravity = Gravity.CENTER
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(4, 10, 4, 0)
             }
-            row.addView(label)
-            listContainer.addView(row)
+
+            cell.addView(iconBox)
+            cell.addView(label)
+            gridContainer.addView(cell)
         }
 
         val scroll = ScrollView(context).apply {
@@ -203,7 +219,7 @@ class BlockOverlayManager(private val context: Context) {
                 0,
                 1f
             )
-            addView(listContainer)
+            addView(gridContainer)
         }
 
         root.addView(badge)

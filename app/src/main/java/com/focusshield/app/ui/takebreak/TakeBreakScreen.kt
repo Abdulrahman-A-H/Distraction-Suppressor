@@ -25,7 +25,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -38,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import com.focusshield.app.AppContainer
 import com.focusshield.app.core.data.TakeBreakState
 import com.focusshield.app.engine.InstalledAppInfo
+import com.focusshield.app.ui.components.AppIconImage
 import com.focusshield.app.ui.components.DateTimeEndPicker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -65,23 +65,24 @@ fun TakeBreakScreen(container: AppContainer) {
     var endEpochMs by remember { mutableLongStateOf(System.currentTimeMillis() + 60 * 60_000L) }
     var searchQuery by remember { mutableStateOf("") }
     var installedApps by remember { mutableStateOf<List<InstalledAppInfo>>(emptyList()) }
-    val selectedWhitelist = remember { mutableStateListOf<String>() }
     var showConfirmDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         installedApps = withContext(Dispatchers.IO) {
             container.usageMonitor.getInstalledLaunchableApps()
         }
-        selectedWhitelist.clear()
-        selectedWhitelist.addAll(state.customWhitelist)
     }
 
-    val filteredApps = remember(installedApps, searchQuery) {
-        if (searchQuery.isBlank()) installedApps
+    val savedWhitelist = state.customWhitelist
+
+    val filteredApps = remember(installedApps, searchQuery, savedWhitelist) {
+        val base = if (searchQuery.isBlank()) installedApps
         else installedApps.filter {
             it.appName.contains(searchQuery, ignoreCase = true) ||
                 it.packageName.contains(searchQuery, ignoreCase = true)
         }
+        // Show already-whitelisted apps at the top for quick review
+        base.sortedByDescending { it.packageName in savedWhitelist }
     }
 
     Column(
@@ -125,7 +126,7 @@ fun TakeBreakScreen(container: AppContainer) {
                     )
                 } else {
                     Text(
-                        text = "Phone/Dialer, Messages, Clock/Alarms, Contacts, and Home Launcher always stay accessible.",
+                        text = "Phone/Dialer, Messages, Clock/Alarms, Contacts, and your saved Whitelist stay accessible.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -142,31 +143,33 @@ fun TakeBreakScreen(container: AppContainer) {
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                label = { Text("Custom Whitelist (${selectedWhitelist.size} apps allowed)") },
+                label = { Text("Saved Whitelist (${savedWhitelist.size} apps allowed)") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
 
             LazyColumn(modifier = Modifier.weight(1f)) {
                 items(filteredApps, key = { it.packageName }) { app ->
-                    val checked = app.packageName in selectedWhitelist
+                    val checked = app.packageName in savedWhitelist
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
-                                if (checked) selectedWhitelist.remove(app.packageName)
-                                else selectedWhitelist.add(app.packageName)
+                                val next = if (checked) savedWhitelist - app.packageName else savedWhitelist + app.packageName
+                                scope.launch { container.takeBreakStore.setCustomWhitelist(next) }
                             }
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Checkbox(
                             checked = checked,
                             onCheckedChange = { isChecked ->
-                                if (isChecked) selectedWhitelist.add(app.packageName)
-                                else selectedWhitelist.remove(app.packageName)
+                                val next = if (isChecked) savedWhitelist + app.packageName else savedWhitelist - app.packageName
+                                scope.launch { container.takeBreakStore.setCustomWhitelist(next) }
                             }
                         )
+                        AppIconImage(packageName = app.packageName, size = 32.dp)
                         Text(app.appName, fontWeight = FontWeight.Medium)
                     }
                 }
@@ -188,12 +191,12 @@ fun TakeBreakScreen(container: AppContainer) {
             onDismissRequest = { showConfirmDialog = false },
             title = { Text("Confirm Take a Break") },
             text = {
-                Text("All apps except essential ones and your ${selectedWhitelist.size} whitelisted apps will be blocked until $unlockStr. You cannot cancel this early.")
+                Text("All apps except essential ones and your ${savedWhitelist.size} whitelisted apps will be blocked until $unlockStr. You cannot cancel this early.")
             },
             confirmButton = {
                 TextButton(onClick = {
                     scope.launch {
-                        container.takeBreakStore.activate(endEpochMs, selectedWhitelist.toSet())
+                        container.takeBreakStore.activate(endEpochMs, savedWhitelist)
                         context.startActivity(
                             Intent(context, TakeBreakLockActivity::class.java).apply {
                                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
