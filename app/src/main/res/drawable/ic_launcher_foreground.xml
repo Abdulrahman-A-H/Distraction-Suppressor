@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Minimalist Geometric Shield (inside 66dp safe zone) -->
+    <path
+        android:fillColor="#3B82F6"
+        android:pathData="M54,23 L78,33 L78,53 C78,68 67.5,80.5 54,85 C40.5,80.5 30,68 30,53 L30,33 Z" />
+
+    <!-- Subtle inner shield layer -->
+    <path
+        android:fillColor="#1E3A8A"
+        android:pathData="M54,29 L72,36.8 L72,52.5 C72,64.2 64.2,74.2 54,78.2 C43.8,74.2 36,64.2 36,52.5 L36,36.8 Z" />
+
+    <!-- Focus Ring -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#DBEAFE"
+        android:strokeWidth="3.2"
+        android:pathData="M54,41 A12,12 0 1,1 53.99,41 Z" />
+
+    <!-- Focus Core Dot -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,48 A5,5 0 1,1 53.99,48 Z" />
+</vector>
