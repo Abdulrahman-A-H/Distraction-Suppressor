@@ -16,14 +16,23 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
+
+data class AllowedAppEntry(
+    val packageName: String,
+    val appName: String,
+    val icon: Drawable?
+)
 
 class BlockOverlayManager(private val context: Context) {
 
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private var overlayView: View? = null
-    private var isShowingTakeBreak: Boolean = false
+    @Volatile var isShowingTakeBreak: Boolean = false
+        private set
+    private var currentTakeBreakUntilMs: Long = 0L
     private var activeTimer: CountDownTimer? = null
 
     private var headlineView: TextView? = null
@@ -106,10 +115,12 @@ class BlockOverlayManager(private val context: Context) {
      */
     fun showTakeBreakShield(
         untilEpochMs: Long,
-        allowedApps: List<Pair<String, String>>
+        allowedApps: List<AllowedAppEntry>
     ) {
         if (!Settings.canDrawOverlays(context)) return
-        if (isShowingTakeBreak && overlayView != null) return
+        if (isShowingTakeBreak && overlayView != null && currentTakeBreakUntilMs == untilEpochMs) {
+            if (overlayView?.isAttachedToWindow == true) return
+        }
         dismiss()
 
         val root = LinearLayout(context).apply {
@@ -161,7 +172,9 @@ class BlockOverlayManager(private val context: Context) {
         }
 
         val pm = context.packageManager
-        for ((pkg, appName) in allowedApps) {
+        for (entry in allowedApps) {
+            val pkg = entry.packageName
+            val appName = entry.appName
             val cell = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
@@ -190,7 +203,7 @@ class BlockOverlayManager(private val context: Context) {
                 layoutParams = LinearLayout.LayoutParams(132, 132)
             }
 
-            runCatching { pm.getApplicationIcon(pkg) }.getOrNull()?.let { iconDrawable ->
+            entry.icon?.let { iconDrawable ->
                 val iconView = ImageView(context).apply {
                     setImageDrawable(iconDrawable)
                     layoutParams = LinearLayout.LayoutParams(84, 84)
@@ -244,6 +257,9 @@ class BlockOverlayManager(private val context: Context) {
         }.start()
 
         attachOverlay(root, takeBreak = true)
+        if (isShowingTakeBreak) {
+            currentTakeBreakUntilMs = untilEpochMs
+        }
     }
 
     fun dismissTakeBreakIfShowing() {
@@ -284,6 +300,7 @@ class BlockOverlayManager(private val context: Context) {
         activeTimer = null
         headlineView = null
         subtitleView = null
+        currentTakeBreakUntilMs = 0L
         val view = overlayView
         isShowingTakeBreak = false
         overlayView = null

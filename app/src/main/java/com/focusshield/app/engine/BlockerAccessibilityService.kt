@@ -1,10 +1,17 @@
 package com.focusshield.app.engine
 
 import android.accessibilityservice.AccessibilityService
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.core.content.ContextCompat
 import com.focusshield.app.FocusShieldApp
 import com.focusshield.app.core.data.EssentialPackages
 import com.focusshield.app.core.data.QuickActionsState
@@ -24,22 +31,74 @@ import kotlinx.coroutines.withContext
 class BlockerAccessibilityService : AccessibilityService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val mainHandler = Handler(Looper.getMainLooper())
     private lateinit var overlayManager: BlockOverlayManager
     private var lastPackage: String = ""
     private var lastShortsBackTimestampMs: Long = 0L
     private var lastContentEventMs: Long = 0L
+    private var unlockReceiverRegistered: Boolean = false
 
     @Volatile private var cachedProfiles: List<ProfileWithTargets> = emptyList()
     @Volatile private var cachedQuickState: QuickActionsState = QuickActionsState()
     @Volatile private var cachedStrictState: StrictLockEntity = StrictLockEntity()
     @Volatile private var cachedTakeBreakState: TakeBreakState = TakeBreakState()
+    @Volatile private var cachedEssentialPackages: Set<String> = emptySet()
+    @Volatile private var cachedAllowedLaunchableSet: Set<String> = emptySet()
+    @Volatile private var cachedAllowedApps: List<AllowedAppEntry> = emptyList()
 
     private val browserPackages = RuleEvaluator.BROWSER_PACKAGES
+    private val inCallPackages = setOf(
+        "com.android.incallui",
+        "com.samsung.android.incallui",
+        "com.android.phone",
+        "com.android.server.telecom"
+    )
+    private val uninstallPackages = setOf(
+        "com.google.android.packageinstaller",
+        "com.android.packageinstaller",
+        "com.oplus.appdetail"
+    )
+
+    private val unlockReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            if (action != Intent.ACTION_USER_PRESENT && action != Intent.ACTION_SCREEN_ON) return
+            val state = cachedTakeBreakState
+            if (!state.isCurrentlyLocked()) return
+            // Fail-closed immediately on screen on/unlock so Launcher & uninstall are unreachable
+            mainHandler.post {
+                if (cachedTakeBreakState.isCurrentlyLocked()) {
+                    overlayManager.showTakeBreakShield(
+                        untilEpochMs = state.untilEpochMs,
+                        allowedApps = cachedAllowedApps
+                    )
+                }
+            }
+        }
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         overlayManager = BlockOverlayManager(this)
         val container = (application as FocusShieldApp).container
+        val defaultImePkg = runCatching {
+            Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
+                ?.substringBefore('/')
+        }.getOrNull()
+        cachedEssentialPackages = buildSet {
+            addAll(EssentialPackages.resolveAllEssential(this@BlockerAccessibilityService))
+            if (!defaultImePkg.isNullOrBlank()) add(defaultImePkg)
+        }
+
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_USER_PRESENT)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }
+        runCatching {
+            ContextCompat.registerReceiver(this, unlockReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            unlockReceiverRegistered = true
+        }
+
         serviceScope.launch {
             container.repository.observeProfiles().collectLatest { list ->
                 cachedProfiles = list.filter { it.profile.isEnabled }
@@ -52,7 +111,28 @@ class BlockerAccessibilityService : AccessibilityService() {
             container.repository.observeStrictLock().collectLatest { cachedStrictState = it }
         }
         serviceScope.launch {
-            container.takeBreakStore.stateFlow.collectLatest { cachedTakeBreakState = it }
+            var lastWhitelist: Set<String>? = null
+            container.takeBreakStore.stateFlow.collectLatest { state ->
+                cachedTakeBreakState = state
+                if (lastWhitelist != state.customWhitelist) {
+                    lastWhitelist = state.customWhitelist
+                    val pkgs = EssentialPackages.getAllowedLaunchablePackages(
+                        this@BlockerAccessibilityService,
+                        state.customWhitelist
+                    )
+                    val pm = packageManager
+                    cachedAllowedLaunchableSet = pkgs.toSet()
+                    cachedAllowedApps = pkgs
+                        .map { p ->
+                            AllowedAppEntry(
+                                packageName = p,
+                                appName = container.usageMonitor.resolveAppName(p),
+                                icon = runCatching { pm.getApplicationIcon(p) }.getOrNull()
+                            )
+                        }
+                        .sortedBy { it.appName.lowercase() }
+                }
+            }
         }
     }
 
@@ -80,48 +160,60 @@ class BlockerAccessibilityService : AccessibilityService() {
             val takeBreakState = cachedTakeBreakState
             val takeBreakActive = takeBreakState.isCurrentlyLocked()
 
-            // 1. Strict Mode / Take a Break Settings Tamper Guard
-            if ((strictActive && strictState.blockSystemSettings || takeBreakActive) && pkg == "com.android.settings") {
+            // 1. Strict Mode / Take a Break Settings & Uninstall Tamper Guard
+            val isUninstallDialog = pkg in uninstallPackages
+            if ((strictActive && strictState.blockSystemSettings || takeBreakActive) &&
+                (pkg == "com.android.settings" || isUninstallDialog)
+            ) {
                 val root = rootInActiveWindow
-                if (root != null && containsFocusShieldTamperText(root)) {
+                val shouldBlockTamper = (isUninstallDialog && takeBreakActive) ||
+                    (root != null && containsFocusShieldTamperText(root))
+                if (shouldBlockTamper) {
                     withContext(Dispatchers.Main) {
-                        overlayManager.show(
-                            title = if (takeBreakActive) "Take a Break Active" else "Strict Mode Active",
-                            reason = "Settings changes are locked until the timer ends."
-                        )
+                        if (takeBreakActive) {
+                            overlayManager.showTakeBreakShield(
+                                untilEpochMs = takeBreakState.untilEpochMs,
+                                allowedApps = cachedAllowedApps
+                            )
+                        } else {
+                            overlayManager.show(
+                                title = "Strict Mode Active",
+                                reason = "Settings changes and uninstall are locked until the timer ends."
+                            )
+                        }
                         performGlobalAction(GLOBAL_ACTION_BACK)
                     }
                     return@launch
                 }
             }
 
-            // 2. Take a Break Global Phone Lock (pure Overlay shield, zero DB latency)
+            // 2. Take a Break Global Phone Lock (instant cached Overlay, anti-flicker state transitions)
             if (takeBreakActive) {
-                val activePkg = rootInActiveWindow?.packageName?.toString() ?: pkg
-                if (activePkg != packageName &&
-                    !EssentialPackages.isAllowed(this@BlockerAccessibilityService, activePkg, takeBreakState.customWhitelist)
-                ) {
-                    val allowedApps = EssentialPackages
-                        .getAllowedLaunchablePackages(this@BlockerAccessibilityService, takeBreakState.customWhitelist)
-                        .map { p -> p to appContainer.usageMonitor.resolveAppName(p) }
-                        .sortedBy { it.second.lowercase() }
-
-                    withContext(Dispatchers.Main) {
-                        overlayManager.showTakeBreakShield(
-                            untilEpochMs = takeBreakState.untilEpochMs,
-                            allowedApps = allowedApps
-                        )
-                    }
-                    appContainer.repository.recordBlockedAttempt(activePkg)
-                    return@launch
-                } else if (EssentialPackages.isAllowed(this@BlockerAccessibilityService, activePkg, takeBreakState.customWhitelist) &&
-                    activePkg != "com.android.systemui"
-                ) {
-                    withContext(Dispatchers.Main) {
-                        overlayManager.dismissTakeBreakIfShowing()
+                if (evt.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg != "com.android.systemui") {
+                    val isExplicitlyAllowed = pkg in cachedAllowedLaunchableSet ||
+                        pkg in takeBreakState.customWhitelist ||
+                        pkg in inCallPackages
+                    val isEssential = pkg in cachedEssentialPackages
+                    if (isExplicitlyAllowed) {
+                        if (overlayManager.isShowingTakeBreak) {
+                            withContext(Dispatchers.Main) {
+                                overlayManager.dismissTakeBreakIfShowing()
+                            }
+                        }
+                    } else if (!isEssential) {
+                        if (!overlayManager.isShowingTakeBreak) {
+                            withContext(Dispatchers.Main) {
+                                overlayManager.showTakeBreakShield(
+                                    untilEpochMs = takeBreakState.untilEpochMs,
+                                    allowedApps = cachedAllowedApps
+                                )
+                            }
+                        }
+                        appContainer.repository.recordBlockedAttempt(pkg)
+                        return@launch
                     }
                 }
-            } else {
+            } else if (overlayManager.isShowingTakeBreak) {
                 withContext(Dispatchers.Main) {
                     overlayManager.dismissTakeBreakIfShowing()
                 }
@@ -370,6 +462,10 @@ class BlockerAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         super.onDestroy()
+        if (unlockReceiverRegistered) {
+            runCatching { unregisterReceiver(unlockReceiver) }
+            unlockReceiverRegistered = false
+        }
         overlayManager.dismiss()
         serviceScope.cancel()
     }
